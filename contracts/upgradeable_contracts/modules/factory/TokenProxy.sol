@@ -102,6 +102,7 @@ contract TokenProxy is Proxy {
             uint64 patch
         )
     {
-        return (1, 0, 0);
+        // 2.0.0: no constructor arguments, set up once by the deploying factory through initialize.
+        return (2, 0, 0);
     }
 }

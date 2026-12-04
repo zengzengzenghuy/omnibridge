@@ -42,7 +42,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
 
     /**
      * @dev Step 1, as script/DeployTokenFactory.s.sol: EIP-7997 deploy with (owner = deployer, image = 0),
-     * then setTokenImage(existing image), setDeployer(mediator, true), transferOwnership(bridge owner).
+     * then setTokenImage(existing image), setDeployer(mediator), transferOwnership(bridge owner).
      */
     function _step1_deployTokenFactory(uint256 _fork, BasicOmnibridge _mediator) internal returns (TokenFactory) {
         vm.selectFork(_fork);
@@ -62,7 +62,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
 
         vm.startPrank(factoryDeployer);
         factory.setTokenImage(image);
-        factory.setDeployer(address(_mediator), true);
+        factory.setDeployer(address(_mediator));
         factory.transferOwnership(bridgeOwner_);
         vm.stopPrank();
         return factory;
@@ -71,7 +71,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
     // Step 2: new mediator implementation with the live name suffix.
     function _step2_deployImplementation(uint256 _fork, bool _isHome) internal returns (address) {
         vm.selectFork(_fork);
-        return _isHome ? address(new HomeOmnibridge(HOME_SUFFIX)) : address(new ForeignOmnibridge(FOREIGN_SUFFIX));
+        return _isHome ? address(new HomeOmnibridge(HOME_SUFFIX)) : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER));
     }
 
     // Step 3: raise the Gnosis gas limits for deploy messages to Ethereum.

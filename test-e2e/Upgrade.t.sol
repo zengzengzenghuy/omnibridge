@@ -32,7 +32,7 @@ contract UpgradeE2ETest is E2EBase {
 
         address implementation = _isHome
             ? address(new HomeOmnibridge(HOME_SUFFIX))
-            : address(new ForeignOmnibridge(FOREIGN_SUFFIX));
+            : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER));
         address factory = address(mediator.tokenFactory());
         uint256 newVersion = proxy.version() + 1;
 
@@ -47,7 +47,7 @@ contract UpgradeE2ETest is E2EBase {
         address bridgeOwner_ = mediator.owner();
         TokenFactory newFactory = new TokenFactory(bridgeOwner_, TokenFactory(factory).tokenImage());
         vm.startPrank(bridgeOwner_);
-        newFactory.setDeployer(_proxy, true);
+        newFactory.setDeployer(_proxy);
         mediator.setTokenFactory(address(newFactory));
         vm.stopPrank();
         assertEq(address(mediator.tokenFactory()), address(newFactory));

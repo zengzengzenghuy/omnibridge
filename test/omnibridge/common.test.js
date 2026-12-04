@@ -141,7 +141,7 @@ function runTests(accounts, isHome) {
   })
 
   beforeEach(async () => {
-    contract = await Mediator.new(SUFFIX)
+    contract = isHome ? await Mediator.new(SUFFIX) : await Mediator.new(SUFFIX, ZERO_ADDRESS)
     ambBridgeContract = await AMBMock.new()
     token = await ERC677BridgeToken.new('TEST', 'TST', 18)
     currentDay = await contract.getCurrentDay()

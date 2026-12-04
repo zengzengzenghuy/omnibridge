@@ -111,17 +111,25 @@ function _receiverCallback(
 ```
 
 `ForeignOmnibridge` overrides it and requires success only for the WETH router
-([`ForeignOmnibridge.sol:212`](../contracts/upgradeable_contracts/ForeignOmnibridge.sol#L212)):
+([`ForeignOmnibridge.sol`](../contracts/upgradeable_contracts/ForeignOmnibridge.sol)). The router is a constructor
+argument stored as an immutable, not a hard-coded address: the same implementation code is deployed on other chains,
+where the mainnet router address doesn't exist or belongs to something else, and a redeployed mainnet router must
+get the strict callback too. On Ethereum mainnet it is `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`, whose `bridge()`
+is the Foreign mediator. `address(0)` means the chain has no router, and every recipient gets the lenient callback.
 
 ```solidity
-// WETHOmnibridgeRouter on Ethereum mainnet
-address internal constant WETH_OMNIBRIDGE_ROUTER = 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a;
+address public immutable WETH_OMNIBRIDGE_ROUTER;
+
+constructor(string memory _suffix, address _wethOmnibridgeRouter) BasicOmnibridge(_suffix) {
+    WETH_OMNIBRIDGE_ROUTER = _wethOmnibridgeRouter;
+}
 
 function _receiverCallback(address _recipient, address _token, uint256 _value, bytes memory _data)
     internal
     override
 {
-    if (_recipient == WETH_OMNIBRIDGE_ROUTER) {
+    address router = WETH_OMNIBRIDGE_ROUTER;
+    if (router != address(0) && _recipient == router) {
         (bool success, ) = _recipient.call(
             abi.encodeWithSelector(IERC20Receiver.onTokenBridged.selector, _token, _value, _data)
         );

@@ -9,7 +9,7 @@ import "../OwnableModule.sol";
  */
 contract TokenFactory is OwnableModule {
     address public tokenImage;
-    mapping(address => bool) public isDeployer;
+    address public deployer;
 
     /**
      * @dev Initializes this contract
@@ -35,7 +35,8 @@ contract TokenFactory is OwnableModule {
             uint64 patch
         )
     {
-        return (1, 0, 0);
+        // 2.0.0: CREATE2 deploy(name, symbol, decimals, chainId, token), predictTokenProxyAddress, set-once deployer.
+        return (2, 0, 0);
     }
 
     /**
@@ -49,19 +50,31 @@ contract TokenFactory is OwnableModule {
     }
 
     /**
-     * @dev Allows or disallows an address to deploy new tokens (normally the bridge mediator).
+     * @dev Sets the only address allowed to deploy new tokens (the bridge mediator). Can be set only once.
+     * The CREATE2 salt depends only on the source token address, so two deployers sharing one factory would collide
+     * on the same source token. Binding the factory to a single deployer prevents this.
      * Only owner can call this method.
      * @param _deployer address of the deployer.
-     * @param _allowed true to allow, false to disallow.
      */
-    function setDeployer(address _deployer, bool _allowed) external onlyOwner {
-        isDeployer[_deployer] = _allowed;
+    function setDeployer(address _deployer) external onlyOwner {
+        require(deployer == address(0), "TokenFactory: deployer already set");
+        require(_deployer != address(0), "TokenFactory: zero deployer");
+        deployer = _deployer;
+    }
+
+    /**
+     * @dev Tells if the given address is the deployer of this factory.
+     * @param _account address to check.
+     * @return true, if `_account` is the deployer.
+     */
+    function isDeployer(address _account) external view returns (bool) {
+        return _account != address(0) && _account == deployer;
     }
 
     /**
      * @dev Deploys a new TokenProxy contract with CREATE2, using saved token image contract as a template.
      * The address depends only on this factory address and the source token address.
-     * Only allowed deployers can call this method. The caller becomes the token owner.
+     * Only the deployer can call this method. The caller becomes the token owner.
      * In production, a bridge mediator contract deploy a token proxy for a token from the source chain and be the token owner.
      * @param _name deployed token name.
      * @param _symbol deployed token symbol.
@@ -77,7 +90,7 @@ contract TokenFactory is OwnableModule {
         uint256 _chainId,
         address _token
     ) external returns (address tokenProxy) {
-        require(isDeployer[msg.sender],"TokenFactory: Not a deployer");
+        require(msg.sender == deployer, "TokenFactory: Not a deployer");
         tokenProxy = _deployTokenProxy(_token);
         TokenProxy(payable(tokenProxy)).initialize(tokenImage, _name, _symbol, _decimals, _chainId, msg.sender);
     }

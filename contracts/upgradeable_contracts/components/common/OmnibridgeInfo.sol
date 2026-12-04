@@ -23,9 +23,11 @@ contract OmnibridgeInfo is VersionableBridge {
      */
     function getBridgeInterfacesVersion() external pure override returns (uint64 major, uint64 minor, uint64 patch) {
         /*
-        The patch component was updates since there are changes in minPerTx()
+        Major bump: migrateTo_3_3_0 was removed and the mediator needs the CREATE2 TokenFactory (5-argument deploy).
+        Also new: bridgedTokenAddressOrPredicted, the ReceiverCallbackFailed event, and callbacks that get the
+        amount actually delivered (net of fees) instead of the bridged value.
         */
-        return (3, 3, 1);
+        return (4, 0, 0);
     }
 
     /**

@@ -1,7 +1,12 @@
 # Notes for agents and developers
 
 What you need to work on this repo without looking things up on-chain. On-chain values were read on
-**2026-11-06**; they change through governance, so re-check them before relying on them for anything that ships.
+**2026-11-06** (mediator implementations, versions, token factories and gas limits re-checked **2026-11-11**); they
+change through governance, so re-check them before relying on them for anything that ships.
+
+**This branch is ahead of production.** It adds CREATE2 bridged-token deployment
+(`docs/deterministic-create2-token-deployment.md`) and the WETH router callback fix (`docs/basicomnibridge-fix.md`).
+Neither is deployed: the production implementations still contain the older 63/64 gas check fix.
 
 ## Repo layout
 
@@ -10,9 +15,12 @@ What you need to work on this repo without looking things up on-chain. On-chain 
 | `contracts/` | Solidity 0.7.5 sources. Mediators: `upgradeable_contracts/HomeOmnibridge.sol` (Gnosis Chain), `ForeignOmnibridge.sol` (Ethereum), both on `BasicOmnibridge.sol`. Modules (token factory, fee manager, gas limit manager, forwarding rules) in `upgradeable_contracts/modules/`. Mocks in `mocks/`. |
 | `precompiled/` | `ERC677BridgeToken.json`, `PermittableToken.json`: solc 0.4.24 artifacts. `PermittableToken` is the token image every bridged token proxies to. Deploy them from the `bytecode` field (see `test-foundry/utils/TestHelpers.sol`). |
 | `test/` | Truffle JS tests (`yarn test`, needs Docker). Kept alongside Foundry. |
-| `test-foundry/` | Foundry unit tests. `omnibridge/` is a port of `test/omnibridge/common.test.js`. |
-| `test-e2e/` | Foundry fork tests against Ethereum + Gnosis Chain with the production AMBs. Profile `e2e`. |
-| `script/` | Foundry deploy/upgrade scripts (`DeployOmnibridge.s.sol` mirrors `deploy/deploy.js`). |
+| `test-foundry/` | Foundry unit tests. `omnibridge/` is a port of `test/omnibridge/common.test.js`; `factory/TokenFactory.t.sol` covers CREATE2 prediction, deploy and access control. |
+| `test-e2e/` | Foundry fork tests against Ethereum + Gnosis Chain with the production AMBs. Profile `e2e`. `*To*.t.sol` bridge through a fresh mediator pair; `Upgrade.t.sol` upgrades the production proxies; `UpgradeProcedure.t.sol` runs the CREATE2 upgrade procedure (steps 1-4 of the doc) end to end; `BasicOmnibridgeReceiverCallback.t.sol` covers the WETH router callback fix (no `createFork`: run it with `--fork-url <eth rpc>`). |
+| `script/` | Foundry deploy/upgrade scripts: `DeployOmnibridge.s.sol` (mirrors `deploy/deploy.js`), `DeployTokenFactory.s.sol` (CREATE2 factory through EIP-7997), `UpgradeOmnibridge.s.sol` (new implementation + `upgradeTo`, optional `NEW_TOKEN_FACTORY`). Shared helpers in `base/OmnibridgeScript.sol`. |
+| `foundry-scripts/` | Minimal per-side scripts used for the production WETH router fix: `Deploy{Home,Foreign}Omnibridge.s.sol` deploy an implementation only, `Upgrade{Home,Foreign}Omnibridge.s.sol` print/simulate `upgradeTo` from the owner Safe. |
+| `docs/` | `deterministic-create2-token-deployment.md` (CREATE2 design, upgrade procedure, gas limit rationale), `basicomnibridge-fix.md` (WETH router griefing fix, bytecode verification), audit PDF. |
+| `verify.sh` | Rebuilds `HomeOmnibridge`/`ForeignOmnibridge` with a pinned toolchain and compares them to the deployed implementations (patches the `SUFFIX`/`SUFFIX_SIZE` immutables first). Reads `ETH_RPC_URL`/`GNOSIS_RPC_URL`. |
 | `deploy/` | Original JS deployment (`deploy/.env.example` lists every variable; the Foundry script reads the same ones). |
 | `ci/` | `tenderly-vnets.sh` (create/delete Tenderly VNets), `mediators-changed.sh` (decides if the upgrade test runs). |
 | `e2e-tests/` | Old docker-compose e2e (Ganache + oracle). Not used by CI any more. |
@@ -38,8 +46,9 @@ fork URL and every test would run forked.
   `fixed` is a reserved word (do not use it as a variable name).
 - Profile `e2e` sets `evm_version = "cancun"`. Foundry still compiles for istanbul (solc 0.7.5 cannot target
   newer), but the forks then execute with a recent EVM, which the production contracts behind the AMBs need.
-- `contracts/helpers/WETHOmnibridgeRouter.sol` is skipped in `foundry.toml`: it calls
-  `IOmnibridge.relayTokensAndCall`, which `contracts/interfaces/IOmnibridge.sol` does not declare.
+- `contracts/helpers/WETHOmnibridgeRouter.sol` is still skipped in `foundry.toml`. The reason given there
+  (`IOmnibridge` lacking `relayTokensAndCall`) no longer holds: the interface now declares it and the router
+  compiles with solc 0.7.5, so the skip can be removed.
 - `fs_permissions` allows reading `./precompiled` only.
 - `contracts/mocks/TokenReaderTest.sol` has `test*` functions, so Forge runs it under every profile.
 - `vm.getRecordedLogs()` drains the buffer. The test bases keep their own copy of the logs; reuse their helpers.
@@ -66,6 +75,45 @@ fork URL and every test would run forked.
 - Precompiled ERC677 tokens: `transferAndCall` to a contract requires the receiver to implement
   `onTokenTransfer` and return true; plain `transfer` only calls back the token's own bridge contract.
 
+### CREATE2 token deployment (this branch, not deployed)
+
+- `TokenFactory.deploy(name, symbol, decimals, chainId, token)` takes a 5th argument, the source-chain token, used
+  as the CREATE2 salt (`bytes32(uint256(uint160(token)))`). The old implementation calls the 4-argument `deploy`, so
+  it cannot use the new factory: switch implementation and factory in the same Safe batch.
+- Only `deployer` may call `deploy`; the caller becomes the token owner. The owner sets it once with
+  `setDeployer(mediator)` and can never change or revoke it. Any new factory in a test or script needs `setDeployer`
+  for its mediator; a test that moves to a new mediator (e.g. `_useProxy`) needs a new factory.
+- `TokenProxy` has no constructor arguments (stores the deploying factory as an immutable) and is set up through
+  `initialize(...)`, callable once and only by that factory. Token address = f(factory address, source token).
+- `factory.predictTokenProxyAddress(token)` and `mediator.bridgedTokenAddressOrPredicted(nativeToken)` (stored
+  address if already bridged, else the prediction). Predictions change if `setTokenFactory` is called.
+- One factory per mediator is enforced by the set-once `deployer` (use a different `TOKEN_FACTORY_SALT` per mediator):
+  two mediators sharing one would collide on the same source token.
+- Gas: the CREATE2 deploy path costs ~751k on Ethereum, above the 600k Gnosis -> Ethereum default. The upgrade
+  raises `requestGasLimit` for `0x2ae87cdd` and `0xd522cfd7` to 850,000 on the home gas limit manager first.
+
+### Receiver callback (this branch, not deployed)
+
+- `BasicOmnibridge._receiverCallback` no longer ignores a failed `onTokenBridged` call silently: tokens stay with
+  the recipient and `ReceiverCallbackFailed(recipient, token, value, messageId)` is emitted.
+- The callback `value` is what `_handleTokens` returns: the amount the recipient actually received, net of the Home
+  bridge fee and of any fee-on-transfer (`_releaseTokens` measures the recipient's balance on unlock). Limits,
+  `mediatorBalance` and `TokensBridged` stay on the gross amount (`docs/fix_handleToken.md`).
+- `ForeignOmnibridge` overrides it: when the recipient is the WETH router, a failed callback reverts the whole
+  message (`"WETH router callback failed"`), recoverable with `requestFailedMessageFix`. This replaces the deployed
+  63/64 gas check, which stops working after Glamsterdam.
+- The router is the constructor argument `ForeignOmnibridge(suffix, wethOmnibridgeRouter)`, stored as the immutable
+  `WETH_OMNIBRIDGE_ROUTER` (public getter). Mainnet: `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`. `address(0)`
+  disables the strict check (no router on the chain, or a fresh mediator whose router isn't deployed yet). A
+  redeployed router needs a new implementation. `UpgradeOmnibridge.s.sol` requires `WETH_OMNIBRIDGE_ROUTER` on the
+  foreign side and checks that its `bridge()` is the proxy.
+
+### Interface versions (this branch, not deployed)
+
+- `getBridgeInterfacesVersion` 3.3.1 → **4.0.0**, `TokenFactory.getModuleInterfacesVersion` 1.0.0 → **2.0.0**,
+  `TokenProxy.getTokenProxyInterfacesVersion` 1.0.0 → **2.0.0**. Tests assert the exact values
+  (`test_getBridgeMode`, `TokenFactoryTest.test_interfaceVersions`): bump both when the ABI changes again.
+
 ### Message selectors (other-side calls)
 
 | Function | Selector |
@@ -80,7 +128,7 @@ fork URL and every test would run forked.
 
 Bridge mode `getBridgeMode()` = `0xb1516c26` (`multi-erc-to-erc-amb`).
 
-## Production deployment (read 2026-11-06)
+## Production deployment (read 2026-11-06, mediators re-checked 2026-11-11)
 
 Home = Gnosis Chain (chain id 100), Foreign = Ethereum (chain id 1).
 
@@ -154,11 +202,15 @@ Both AMBs also expose `requireToPassMessage(address,bytes,uint256)`, `messageSen
 
 ## CI
 
-- `.github/workflows/main.yml`: Truffle `lint` and `test`, Foundry `forge build --sizes` + `forge test`, coverage
-  on master/develop/tags, Docker publish.
+All third-party actions are pinned to commit SHAs (version in a trailing comment); keep it that way when editing.
+
+- `.github/workflows/main.yml` (on push and pull_request): `lint` (the Truffle `test` job was dropped),
+  Foundry `forge build --sizes` + `forge test -vvv`, `forge coverage --report lcov` to Coveralls on
+  master/develop/tags (or a commit message containing `coverage`), Docker publish after `lint` and `foundry` pass.
 - `.github/workflows/e2e.yml`: creates Tenderly VNets (secrets `TENDERLY_API_TOKEN`, `TENDERLY_ACCOUNT_ID`,
   `TENDERLY_PROJECT`), runs `test-e2e/*To*.t.sol`, and runs `test-e2e/Upgrade.t.sol` only when
   `ci/mediators-changed.sh` reports a bytecode change in `HomeOmnibridge`/`ForeignOmnibridge` against the base
   commit (or on a manual run with `upgrade` ticked). VNets are deleted even when a step fails. Pull requests from
-  forks skip it (no secrets).
+  forks skip it (no secrets). `UpgradeProcedure.t.sol` and `BasicOmnibridgeReceiverCallback.t.sol` are not run by
+  CI; run them locally with the `e2e` profile.
 - Locally: `eval "$(ci/tenderly-vnets.sh create)"`, run the tests, then `ci/tenderly-vnets.sh delete`.

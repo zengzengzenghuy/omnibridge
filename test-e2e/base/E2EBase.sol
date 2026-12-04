@@ -63,6 +63,8 @@ abstract contract E2EBase is TestHelpers {
     address internal constant HOME_AMB = 0x75Df5AF045d91108662D8080fD1FEFAd6aA0bb59;
     address internal constant FOREIGN_OMNIBRIDGE = 0x88ad09518695c6c3712AC10a214bE5109a655671;
     address internal constant HOME_OMNIBRIDGE = 0xf6A78083ca3e2a662D6dd1703c939c8aCE2e268d;
+    // WETHOmnibridgeRouter on Ethereum mainnet, built on top of FOREIGN_OMNIBRIDGE.
+    address internal constant WETH_OMNIBRIDGE_ROUTER = 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a;
 
     bytes32 internal constant USER_REQUEST_FOR_AFFIRMATION = keccak256("UserRequestForAffirmation(bytes32,bytes)");
     bytes32 internal constant USER_REQUEST_FOR_SIGNATURE = keccak256("UserRequestForSignature(bytes32,bytes)");
@@ -138,7 +140,7 @@ abstract contract E2EBase is TestHelpers {
         EternalStorageProxy homeProxy = new EternalStorageProxy();
 
         vm.selectFork(foreignFork);
-        foreignProxy.upgradeTo(1, address(new ForeignOmnibridge(FOREIGN_SUFFIX)));
+        foreignProxy.upgradeTo(1, address(new ForeignOmnibridge(FOREIGN_SUFFIX, address(0)))); // no router for a fresh proxy
         foreignMediator = ForeignOmnibridge(address(foreignProxy));
         TokenFactory foreignFactory = _deployTokenFactory();
         foreignMediator.initialize(
@@ -151,7 +153,7 @@ abstract contract E2EBase is TestHelpers {
             address(foreignFactory)
         );
         vm.prank(bridgeOwner); // factory owner
-        foreignFactory.setDeployer(address(foreignMediator), true);
+        foreignFactory.setDeployer(address(foreignMediator));
 
         vm.selectFork(homeFork);
         homeProxy.upgradeTo(1, address(new HomeOmnibridge(HOME_SUFFIX)));
@@ -169,7 +171,7 @@ abstract contract E2EBase is TestHelpers {
             address(0) // forwarding rules manager
         );
         vm.prank(bridgeOwner); // factory owner
-        homeFactory.setDeployer(address(homeMediator), true);
+        homeFactory.setDeployer(address(homeMediator));
     }
 
     // TokenFactory on the selected fork.

@@ -90,6 +90,7 @@ switch (BRIDGE_MODE) {
       HOME_FORWARDING_RULES_MANAGER: optionalAddressOrFalseValidator(),
       FOREIGN_ERC677_TOKEN_IMAGE: optionalAddressValidator(),
       FOREIGN_TOKEN_FACTORY: optionalAddressValidator(),
+      FOREIGN_WETH_OMNIBRIDGE_ROUTER: optionalAddressValidator({ default: '' }),
       HOME_TOKEN_NAME_SUFFIX: suffixValidator(),
       FOREIGN_TOKEN_NAME_SUFFIX: suffixValidator(),
     }

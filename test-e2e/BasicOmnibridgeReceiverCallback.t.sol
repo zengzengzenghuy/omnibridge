@@ -121,7 +121,7 @@ contract BasicOmnibridgeReceiverCallbackTest is Test {
     ForeignOmnibridge newForeignOmnibridgeImpl;
 
     function setUp() public {
-        newForeignOmnibridgeImpl = new ForeignOmnibridge("on_ETH");
+        newForeignOmnibridgeImpl = new ForeignOmnibridge("on_ETH", WETH_ROUTER);
 
         // create mock bridge validator + add into validator list + set threshold to 1
         bridgeValidator = _createMockBridgeValidator();

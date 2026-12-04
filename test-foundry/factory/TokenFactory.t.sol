@@ -20,7 +20,7 @@ contract TokenFactoryTest is TestHelpers {
         tokenImage = deployTokenImage();
         factory = new TokenFactory(owner, tokenImage);
         vm.prank(owner);
-        factory.setDeployer(deployer, true);
+        factory.setDeployer(deployer);
     }
 
     function _codeSize(address _a) internal view returns (uint256 size) {
@@ -134,12 +134,12 @@ contract TokenFactoryTest is TestHelpers {
         factory.deploy("Bridged Token", "BT", 18, 100, sourceToken);
     }
 
-    function test_deploy_revertsAfterDeployerRevoked() public {
-        vm.prank(owner);
-        factory.setDeployer(deployer, false);
+    function test_deploy_revertsBeforeDeployerSet() public {
+        TokenFactory unbound = new TokenFactory(owner, tokenImage);
 
         vm.expectRevert(bytes("TokenFactory: Not a deployer"));
-        _deploy(sourceToken);
+        vm.prank(deployer);
+        unbound.deploy("Bridged Token", "BT", 18, 100, sourceToken);
     }
 
     function test_deploy_revertsForSameSourceTokenTwice() public {
@@ -167,19 +167,71 @@ contract TokenFactoryTest is TestHelpers {
     }
 
     function test_setDeployer_revertsForNonOwner() public {
+        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+
         vm.expectRevert();
         vm.prank(stranger);
-        factory.setDeployer(stranger, true);
-        assertTrue(!factory.isDeployer(stranger));
+        unbound.setDeployer(stranger);
+        assertEq(unbound.deployer(), address(0));
+        assertTrue(!unbound.isDeployer(stranger));
     }
 
-    function test_setDeployer_ownerCanToggle() public {
+    function test_setDeployer_sets() public {
+        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+
+        vm.prank(owner);
+        unbound.setDeployer(deployer);
+
+        assertEq(unbound.deployer(), deployer);
+        assertTrue(unbound.isDeployer(deployer));
+        assertTrue(!unbound.isDeployer(stranger));
+        assertTrue(!unbound.isDeployer(address(0)));
+    }
+
+    function test_setDeployer_revertsForZeroAddress() public {
+        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+
+        vm.expectRevert(bytes("TokenFactory: zero deployer"));
+        vm.prank(owner);
+        unbound.setDeployer(address(0));
+    }
+
+    function test_setDeployer_revertsWhenAlreadySet() public {
         vm.startPrank(owner);
-        factory.setDeployer(stranger, true);
-        assertTrue(factory.isDeployer(stranger));
-        factory.setDeployer(stranger, false);
-        assertTrue(!factory.isDeployer(stranger));
+        vm.expectRevert(bytes("TokenFactory: deployer already set"));
+        factory.setDeployer(stranger);
+        vm.expectRevert(bytes("TokenFactory: deployer already set"));
+        factory.setDeployer(deployer);
         vm.stopPrank();
+
+        assertEq(factory.deployer(), deployer);
+    }
+
+    function test_deploy_secondMediatorCannotDeploySameSourceToken() public {
+        // A second mediator can never be bound to this factory, so it cannot deploy (or collide on) any token.
+        address secondMediator = makeAddr("secondMediator");
+        vm.prank(owner);
+        vm.expectRevert(bytes("TokenFactory: deployer already set"));
+        factory.setDeployer(secondMediator);
+
+        vm.expectRevert(bytes("TokenFactory: Not a deployer"));
+        vm.prank(secondMediator);
+        factory.deploy("Bridged Token", "BT", 18, 100, sourceToken);
+
+        // The bound mediator still deploys the token at the predicted address.
+        assertEq(_deploy(sourceToken), factory.predictTokenProxyAddress(sourceToken));
+    }
+
+    function test_interfaceVersions() public {
+        (uint64 major, uint64 minor, uint64 patch) = factory.getModuleInterfacesVersion();
+        assertEq(uint256(major), 2);
+        assertEq(uint256(minor), 0);
+        assertEq(uint256(patch), 0);
+
+        (major, minor, patch) = TokenProxy(payable(_deploy(sourceToken))).getTokenProxyInterfacesVersion();
+        assertEq(uint256(major), 2);
+        assertEq(uint256(minor), 0);
+        assertEq(uint256(patch), 0);
     }
 
     function test_setTokenImage_revertsForNonOwner() public {

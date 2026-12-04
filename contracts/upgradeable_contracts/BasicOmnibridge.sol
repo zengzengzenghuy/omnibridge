@@ -376,17 +376,36 @@ abstract contract BasicOmnibridge is
      * @param _recipient address of the tokens receiver.
      * @param _value amount of tokens to unlock.
      * @param _balanceChange amount of balance to subtract from the mediator balance.
+     * @return amount of tokens the recipient actually received (less than _value for fee-on-transfer tokens).
      */
     function _releaseTokens(bool _isNative, address _token, address _recipient, uint256 _value, uint256 _balanceChange)
         internal
         virtual
+        returns (uint256)
     {
         if (_isNative) {
-            IERC677(_token).safeTransfer(_recipient, _value);
+            uint256 delivered = _transferAndMeasure(_token, _recipient, _value);
             _setMediatorBalance(_token, mediatorBalance(_token).sub(_balanceChange));
-        } else {
-            _getMinterFor(_token).safeMint(_recipient, _value);
+            return delivered;
         }
+        _getMinterFor(_token).safeMint(_recipient, _value);
+        return _value;
+    }
+
+    /**
+     * @dev Transfers native tokens to the recipient and measures how much the recipient actually received.
+     * A fee-on-transfer token delivers less than _value. A token that lowers the recipient's balance on transfer
+     * is reported as 0 delivered instead of reverting the message.
+     * @param _token address of the token contract.
+     * @param _recipient address of the tokens receiver.
+     * @param _value amount of tokens to transfer.
+     * @return amount of tokens the recipient actually received.
+     */
+    function _transferAndMeasure(address _token, address _recipient, uint256 _value) internal returns (uint256) {
+        uint256 balanceBefore = IERC677(_token).balanceOf(_recipient);
+        IERC677(_token).safeTransfer(_recipient, _value);
+        uint256 balanceAfter = IERC677(_token).balanceOf(_recipient);
+        return balanceAfter > balanceBefore ? balanceAfter - balanceBefore : 0;
     }
 
     /**

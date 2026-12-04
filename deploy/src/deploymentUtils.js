@@ -16,6 +16,7 @@ const {
   DEPLOYMENT_ACCOUNT_PRIVATE_KEY,
 } = require('./web3')
 const verifier = require('./utils/verifier')
+const { ZERO_ADDRESS } = require('./constants')
 
 async function deployContract(contractJson, args, { network, nonce }) {
   let web3
@@ -157,23 +158,30 @@ async function setBridgeContract({ contract, bridgeAddress, nonce, network }) {
   })
 }
 
-// Allows the mediator to deploy tokens through the token factory.
+// Binds the token factory to the mediator, its only deployer (set once, cannot be changed).
 // Sends the tx if the deployment account owns the factory, otherwise prints the call for the owner.
+// Throws if the factory is already bound to another deployer: use one factory per mediator.
 // Returns the next nonce.
 async function allowTokenFactoryDeployer({ factory, mediator, nonce, network }) {
-  if (await factory.methods.isDeployer(mediator).call()) {
+  const deployer = await factory.methods.deployer().call()
+  if (deployer.toLowerCase() === mediator.toLowerCase()) {
     return nonce
   }
-  const data = factory.methods.setDeployer(mediator, true).encodeABI()
+  if (deployer !== ZERO_ADDRESS) {
+    throw new Error(
+      `Token factory ${factory.options.address} is bound to another deployer (${deployer}): use one factory per mediator`
+    )
+  }
+  const data = factory.methods.setDeployer(mediator).encodeABI()
   const owner = await factory.methods.owner().call()
   if (owner.toLowerCase() !== deploymentAddress.toLowerCase()) {
-    console.log(`Token factory owner (${owner}) must call setDeployer(mediator, true):
+    console.log(`Token factory owner (${owner}) must call setDeployer(mediator):
     to: ${factory.options.address}
     data: ${data}`)
     return nonce
   }
   await sendTx(network, { data, nonce, to: factory.options.address })
-  console.log('Token factory: mediator allowed as deployer')
+  console.log('Token factory: mediator set as deployer')
   return nonce + 1
 }
 

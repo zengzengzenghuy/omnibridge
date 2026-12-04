@@ -5,17 +5,18 @@ import "./base/OmnibridgeScript.sol";
 
 /**
  * @dev Deploys the CREATE2 TokenFactory through the EIP-7997 deterministic factory, then configures it:
- * setTokenImage(TOKEN_IMAGE), setDeployer(MEDIATOR, true), transferOwnership(FACTORY_OWNER).
+ * setTokenImage(TOKEN_IMAGE), setDeployer(MEDIATOR), transferOwnership(FACTORY_OWNER).
  *
  * The factory is created with (owner = signer, image = address(0)), so its address depends only on the signer and
  * TOKEN_FACTORY_SALT: the same signer and salt give the same address on every chain, and nobody else can take it.
  * The chain specific token image is set after deployment.
  *
  * Env:
- *   MEDIATOR             mediator proxy allowed to deploy tokens
+ *   MEDIATOR             mediator proxy, the only deployer of the factory (cannot be changed later)
  *   TOKEN_IMAGE          PermittableToken image of this chain
  *   FACTORY_OWNER        final owner of the factory (bridge owner)
- *   TOKEN_FACTORY_SALT   optional bytes32, default 0. Use a different salt per mediator.
+ *   TOKEN_FACTORY_SALT   optional bytes32, default 0. Use a different salt per mediator: a factory already bound
+ *                        to another mediator makes the script revert.
  *
  * Usage:
  *   MEDIATOR=0x... TOKEN_IMAGE=0x... FACTORY_OWNER=0x... \
@@ -69,7 +70,7 @@ contract DeployTokenFactory is OmnibridgeScript {
 
         console2.log("  owner:", tokenFactory.owner());
         console2.log("  tokenImage:", tokenFactory.tokenImage());
-        console2.log("  isDeployer(mediator):", tokenFactory.isDeployer(mediator));
+        console2.log("  deployer:", tokenFactory.deployer());
     }
 
     function _predict(bytes32 _salt, bytes memory _initCode) internal pure returns (address) {

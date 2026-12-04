@@ -6,7 +6,7 @@ const WETH = artifacts.require('WETH')
 
 const { expect } = require('chai')
 const { getEvents, ether } = require('../helpers/helpers')
-const { toBN, requirePrecompiled } = require('../setup')
+const { ZERO_ADDRESS, toBN, requirePrecompiled } = require('../setup')
 
 const oneEther = ether('1')
 const dailyLimit = ether('2.5')
@@ -27,7 +27,7 @@ contract('WETHOmnibridgeRouter', (accounts) => {
 
     const tokenImage = await PermittableToken.new('TEST', 'TST', 18, 1337)
     const tokenFactory = await TokenFactory.new(owner, tokenImage.address)
-    mediator = await ForeignOmnibridge.new(' on Testnet')
+    mediator = await ForeignOmnibridge.new(' on Testnet', ZERO_ADDRESS)
     ambBridgeContract = await AMBMock.new()
     await mediator.initialize(
       ambBridgeContract.address,

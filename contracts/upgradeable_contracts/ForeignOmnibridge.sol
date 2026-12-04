@@ -16,11 +16,18 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
     using SafeMint for IBurnableMintableERC677Token;
     using SafeMath for uint256;
 
-    // WETHOmnibridgeRouter on Ethereum mainnet. It unwraps bridged WETH and forwards ETH in its
-    // onTokenBridged callback, so that callback must not be allowed to fail silently.
-    address internal constant WETH_OMNIBRIDGE_ROUTER = 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a;
+    // WETHOmnibridgeRouter of this chain, whose bridge() is this mediator. It unwraps bridged WETH and forwards ETH in
+    // its onTokenBridged callback, so that callback must not be allowed to fail silently.
+    // address(0) disables the check (no router on this chain). A redeployed router needs a new implementation.
+    address public immutable WETH_OMNIBRIDGE_ROUTER;
 
-    constructor(string memory _suffix) BasicOmnibridge(_suffix) {}
+    /**
+     * @param _suffix suffix appended to the names of bridged tokens.
+     * @param _wethOmnibridgeRouter WETHOmnibridgeRouter served by this mediator, or address(0) if there is none.
+     */
+    constructor(string memory _suffix, address _wethOmnibridgeRouter) BasicOmnibridge(_suffix) {
+        WETH_OMNIBRIDGE_ROUTER = _wethOmnibridgeRouter;
+    }
 
     /**
      * @dev Stores the initial parameters of the mediator.
@@ -65,7 +72,7 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
      * @param _isNative true, if given token is native to this chain and Unlock should be used.
      * @param _recipient address that will receive the tokens.
      * @param _value amount of tokens to be received.
-     * @return amount of tokens delivered to the recipient.
+     * @return amount of tokens actually delivered to the recipient (less than _value for fee-on-transfer tokens).
      */
     function _handleTokens(address _token, bool _isNative, address _recipient, uint256 _value)
         internal
@@ -79,11 +86,11 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
         require(withinExecutionLimit(_token, _value));
         addTotalExecutedPerDay(_token, getCurrentDay(), _value);
 
-        _releaseTokens(_isNative, _token, _recipient, _value, _value);
+        uint256 delivered = _releaseTokens(_isNative, _token, _recipient, _value, _value);
 
         emit TokensBridged(_token, _recipient, _value, messageId());
 
-        return _value;
+        return delivered;
     }
 
     /**
@@ -124,10 +131,12 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
      * @param _recipient address of the tokens receiver.
      * @param _value amount of tokens to unlock.
      * @param _balanceChange amount of balance to subtract from the mediator balance.
+     * @return amount of tokens the recipient actually received (less than _value for fee-on-transfer tokens).
      */
     function _releaseTokens(bool _isNative, address _token, address _recipient, uint256 _value, uint256 _balanceChange)
         internal
         override
+        returns (uint256)
     {
         if (_isNative) {
             // There are two edge cases related to withdrawals on the foreign side of the bridge.
@@ -161,22 +170,24 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
             }
 
             _setMediatorBalance(_token, balance.sub(_balanceChange));
-            IERC677(_token).safeTransfer(_recipient, _value);
-        } else {
-            _getMinterFor(_token).safeMint(_recipient, _value);
+            return _transferAndMeasure(_token, _recipient, _value);
         }
+        _getMinterFor(_token).safeMint(_recipient, _value);
+        return _value;
     }
 
     /**
      * @dev Same as BasicOmnibridge, except that a failed callback on the WETH router reverts the whole
      * message. Otherwise a relayer could starve the callback of gas and leave the WETH stuck in the router.
      * A reverted message stays recoverable through requestFailedMessageFix.
+     * Without a configured router (address(0)), every recipient gets the BasicOmnibridge behaviour.
      */
     function _receiverCallback(address _recipient, address _token, uint256 _value, bytes memory _data)
         internal
         override
     {
-        if (_recipient == WETH_OMNIBRIDGE_ROUTER) {
+        address router = WETH_OMNIBRIDGE_ROUTER;
+        if (router != address(0) && _recipient == router) {
             (bool success, ) = _recipient.call(
                 abi.encodeWithSelector(IERC20Receiver.onTokenBridged.selector, _token, _value, _data)
             );

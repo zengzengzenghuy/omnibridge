@@ -88,7 +88,8 @@ contract HomeOmnibridge is
      * @param _isNative true, if given token is native to this chain and Unlock should be used.
      * @param _recipient address that will receive the tokens.
      * @param _value amount of tokens to be received.
-     * @return amount of tokens delivered to the recipient, net of the fee.
+     * @return amount of tokens actually delivered to the recipient, net of the bridge fee and of any fee the token
+     * itself charges on transfer.
      */
     function _handleTokens(address _token, bool _isNative, address _recipient, uint256 _value)
         internal
@@ -110,11 +111,11 @@ contract HomeOmnibridge is
             valueToBridge = valueToBridge.sub(fee);
         }
 
-        _releaseTokens(_isNative, _token, _recipient, valueToBridge, _value);
+        uint256 delivered = _releaseTokens(_isNative, _token, _recipient, valueToBridge, _value);
 
         emit TokensBridged(_token, _recipient, valueToBridge, _messageId);
 
-        return valueToBridge;
+        return delivered;
     }
 
     /**

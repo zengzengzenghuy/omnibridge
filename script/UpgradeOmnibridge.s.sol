@@ -8,19 +8,23 @@ import "../contracts/upgradeable_contracts/ForeignOmnibridge.sol";
 
 /**
  * @dev Deploys a new mediator implementation and builds the upgrade batch:
- *   1. factory.setDeployer(proxy, true)        only if the new factory does not allow the proxy yet
+ *   1. factory.setDeployer(proxy)              only if the new factory has no deployer yet
  *   2. proxy.upgradeTo(version + 1, implementation)
  *   3. mediator.setTokenFactory(newFactory)    only if NEW_TOKEN_FACTORY is set
  *
  * The new implementation calls the 5-argument TokenFactory.deploy, so it must never run against an old factory.
  * Steps 2 and 3 therefore belong to one batch. NEW_TOKEN_FACTORY is required unless the current factory already
  * allows the proxy as a deployer (i.e. is already a CREATE2 TokenFactory).
+ * A TokenFactory is bound to one deployer for good, so NEW_TOKEN_FACTORY must be unbound or already bound to the proxy.
  *
  * Env:
  *   MEDIATOR             mediator proxy
  *   MEDIATOR_SIDE        "home" (HomeOmnibridge) or "foreign" (ForeignOmnibridge)
  *   TOKEN_NAME_SUFFIX    suffix passed to the implementation constructor, e.g. " from Mainnet"
  *   NEW_TOKEN_FACTORY    token factory to switch to (see DeployTokenFactory.s.sol)
+ *   WETH_OMNIBRIDGE_ROUTER  foreign side only, required: WETHOmnibridgeRouter whose bridge() is MEDIATOR, or
+ *                        0x0000000000000000000000000000000000000000 if the chain has none. It is compiled into the
+ *                        implementation as an immutable.
  *
  * upgradeTo needs the proxy's upgradeability owner, setTokenFactory needs the bridge owner and setDeployer needs the
  * factory owner. All of them must be the same account, so the batch can run from one place:
@@ -46,15 +50,20 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         address implementation;
         uint256 newVersion;
         bool needsDeployer;
+        address wethRouter; // foreign side only
     }
 
     function run() external returns (address) {
+        string memory side = vm.envString("MEDIATOR_SIDE");
+        // No default on the foreign side: a missing router would silently drop the strict WETH router callback.
+        address wethRouter = _equal(side, "foreign") ? vm.envAddress("WETH_OMNIBRIDGE_ROUTER") : address(0);
         return
             _run(
                 vm.envAddress("MEDIATOR"),
-                vm.envString("MEDIATOR_SIDE"),
+                side,
                 vm.envString("TOKEN_NAME_SUFFIX"),
-                vm.envOr("NEW_TOKEN_FACTORY", address(0))
+                vm.envOr("NEW_TOKEN_FACTORY", address(0)),
+                wethRouter
             );
     }
 
@@ -62,13 +71,20 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         address _mediator,
         string memory _side,
         string memory _suffix,
-        address _newFactory
+        address _newFactory,
+        address _wethRouter
     ) internal returns (address) {
         Context memory c = _loadAndCheck(_mediator, _newFactory);
+        if (_equal(_side, "foreign")) {
+            _checkWethRouter(_wethRouter, address(c.proxy));
+            c.wethRouter = _wethRouter;
+        } else {
+            require(_wethRouter == address(0), "WETH_OMNIBRIDGE_ROUTER is only used on the foreign side");
+        }
 
         vm.startBroadcast();
         address sender = _broadcaster();
-        c.implementation = _deployImplementation(_side, _suffix);
+        c.implementation = _deployImplementation(_side, _suffix, _wethRouter);
         console2.log("New implementation:", c.implementation);
 
         Call[] memory batch = _upgradeBatch(c);
@@ -112,16 +128,24 @@ contract UpgradeOmnibridge is OmnibridgeScript {
             require(_isContract(address(c.newFactory)), "NEW_TOKEN_FACTORY has no code");
             require(_isContract(c.newFactory.tokenImage()), "NEW_TOKEN_FACTORY has no token image");
             require(c.newFactory.owner() == c.owner, "NEW_TOKEN_FACTORY owner must be the bridge owner");
-            c.needsDeployer = !c.newFactory.isDeployer(address(c.proxy));
+            address deployer = c.newFactory.deployer();
+            require(
+                deployer == address(0) || deployer == address(c.proxy),
+                "NEW_TOKEN_FACTORY is bound to another deployer"
+            );
+            c.needsDeployer = deployer == address(0);
         }
     }
 
-    function _deployImplementation(string memory _side, string memory _suffix) internal returns (address) {
+    function _deployImplementation(string memory _side, string memory _suffix, address _wethRouter)
+        internal
+        returns (address)
+    {
         if (_equal(_side, "home")) {
             return address(new HomeOmnibridge(_suffix));
         }
         if (_equal(_side, "foreign")) {
-            return address(new ForeignOmnibridge(_suffix));
+            return address(new ForeignOmnibridge(_suffix, _wethRouter));
         }
         revert("MEDIATOR_SIDE must be home or foreign");
     }
@@ -132,9 +156,9 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         uint256 n;
         if (c.needsDeployer) {
             batch[n++] = Call(
-                "factory.setDeployer(proxy, true)",
+                "factory.setDeployer(proxy)",
                 address(c.newFactory),
-                abi.encodeWithSelector(TokenFactory.setDeployer.selector, address(c.proxy), true)
+                abi.encodeWithSelector(TokenFactory.setDeployer.selector, address(c.proxy))
             );
         }
         batch[n++] = Call(
@@ -189,6 +213,12 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         require(factory.isDeployer(address(c.proxy)), "post-check: factory deployer");
         require(factory.owner() == c.owner, "post-check: factory owner");
         require(_isContract(factory.tokenImage()), "post-check: token image");
+        if (c.wethRouter != address(0)) {
+            require(
+                ForeignOmnibridge(address(c.proxy)).WETH_OMNIBRIDGE_ROUTER() == c.wethRouter,
+                "post-check: WETH router"
+            );
+        }
     }
 
     /**

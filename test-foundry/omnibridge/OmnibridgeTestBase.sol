@@ -164,7 +164,7 @@ abstract contract OmnibridgeTestBase is TestHelpers {
 
         mediator = BasicOmnibridge(_deployMediator());
         vm.prank(owner);
-        tokenFactory.setDeployer(address(mediator), true);
+        tokenFactory.setDeployer(address(mediator));
         amb = new AMBMock();
         token = _deployERC677Token("TEST", "TST", 18);
         currentDay = mediator.getCurrentDay();
@@ -200,14 +200,16 @@ abstract contract OmnibridgeTestBase is TestHelpers {
     }
 
     // Puts the current mediator implementation behind an EternalStorageProxy owned by `owner`.
+    // A factory is bound to one deployer, so the proxy gets a new factory. Call before _initialize().
     function _useProxy() internal {
         vm.prank(owner);
         EternalStorageProxy proxy = new EternalStorageProxy();
         vm.prank(owner);
         proxy.upgradeTo(1, address(mediator));
         mediator = BasicOmnibridge(address(proxy));
+        tokenFactory = new TokenFactory(owner, tokenImage);
         vm.prank(owner);
-        tokenFactory.setDeployer(address(mediator), true);
+        tokenFactory.setDeployer(address(mediator));
     }
 
     function _defaultInitArgs() internal view returns (InitArgs memory a) {

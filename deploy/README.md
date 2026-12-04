@@ -135,6 +135,10 @@ FOREIGN_ERC677_TOKEN_IMAGE=
 # address of an already deployed TokenFactory contract for creating new bridged tokens on the Foreign side.
 # leave empty, if you want to deploy a new TokenFactory
 FOREIGN_TOKEN_FACTORY=
+# address of the WETHOmnibridgeRouter whose bridge() is the Foreign mediator. A failed onTokenBridged callback on this
+# address reverts the whole message. It is compiled into the implementation as an immutable.
+# leave empty for a fresh deployment (the router is deployed after the mediator); upgrade the implementation once it exists
+FOREIGN_WETH_OMNIBRIDGE_ROUTER=
 
 # suffix used for token names for tokens bridged from Foreign to Home
 # usually you might want it to start with a space character

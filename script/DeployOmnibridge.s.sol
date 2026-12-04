@@ -106,7 +106,12 @@ contract DeployOmnibridge is OmnibridgeScript {
 
         foreign.tokenFactory = _tokenFactory("FOREIGN", vm.envAddress("FOREIGN_BRIDGE_OWNER"), address(foreign.proxy));
 
-        address implementation = address(new ForeignOmnibridge(vm.envString("FOREIGN_TOKEN_NAME_SUFFIX")));
+        // The router is built on top of the mediator, so a fresh deployment usually has none yet (address(0)).
+        // Once it exists, upgrade to an implementation built with it (UpgradeOmnibridge.s.sol, WETH_OMNIBRIDGE_ROUTER).
+        address wethRouter = vm.envOr("FOREIGN_WETH_OMNIBRIDGE_ROUTER", address(0));
+        _checkWethRouter(wethRouter, address(foreign.proxy));
+        address implementation =
+            address(new ForeignOmnibridge(vm.envString("FOREIGN_TOKEN_NAME_SUFFIX"), wethRouter));
         console2.log("[Foreign] Bridge Mediator implementation:", implementation);
         foreign.proxy.upgradeTo(1, implementation);
         vm.stopBroadcast();
@@ -177,7 +182,7 @@ contract DeployOmnibridge is OmnibridgeScript {
         }
         // Owned by the broadcaster first, so it can allow the mediator, then handed to the bridge owner.
         TokenFactory factory = new TokenFactory(_broadcaster(), image);
-        factory.setDeployer(_mediator, true);
+        factory.setDeployer(_mediator);
         factory.transferOwnership(_owner);
         console2.log("Token factory deployed:", address(factory));
         return address(factory);

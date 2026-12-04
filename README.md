@@ -35,7 +35,7 @@ Scripts in `script/` (pass a signer with `--private-key`, `--account` or `--ledg
 | --- | --- |
 | `DeployOmnibridge.s.sol` | Deploys and initializes both sides, like `deploy/deploy.js`. Reads the same variables as `deploy/.env`. |
 | `DeployTokenFactory.s.sol` | Deploys the CREATE2 `TokenFactory` through the EIP-7997 factory (same address on every chain for the same signer and salt) and approves a mediator. |
-| `UpgradeOmnibridge.s.sol` | Deploys a new mediator implementation, upgrades the proxy, optionally switches the token factory. Prints the calls if the signer is not the owner (e.g. a Safe). |
+| `UpgradeOmnibridge.s.sol` | Deploys a new mediator implementation (foreign side: built with `WETH_OMNIBRIDGE_ROUTER`, required, `0x0000000000000000000000000000000000000000` if the chain has no router) and builds one batch: `setDeployer` (if needed), `upgradeTo`, `setTokenFactory`. Sends it if the signer is the owner, otherwise prints it as MultiSend calldata for one Safe transaction (e.g. a Safe). Also prints the rollback batch. |
 
 ```bash
 set -a; source deploy/.env; set +a
@@ -46,6 +46,10 @@ MEDIATOR=0x... TOKEN_IMAGE=0x... FACTORY_OWNER=0x... \
 
 MEDIATOR=0x... MEDIATOR_SIDE=home TOKEN_NAME_SUFFIX=" from Mainnet" NEW_TOKEN_FACTORY=0x... \
   forge script script/UpgradeOmnibridge.s.sol --rpc-url $HOME_RPC_URL --broadcast --account deployer
+
+MEDIATOR=0x... MEDIATOR_SIDE=foreign TOKEN_NAME_SUFFIX=" on Mainnet" NEW_TOKEN_FACTORY=0x... \
+  WETH_OMNIBRIDGE_ROUTER=0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a \
+  forge script script/UpgradeOmnibridge.s.sol --rpc-url $FOREIGN_RPC_URL --broadcast --account deployer
 ```
 
 Notes:

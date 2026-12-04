@@ -7,7 +7,28 @@ import "../../contracts/upgradeable_contracts/modules/factory/TokenFactory.sol";
 /**
  * @dev Shared helpers for Omnibridge deployment scripts.
  */
+interface IWETHOmnibridgeRouterBridge {
+    function bridge() external view returns (address);
+}
+
 abstract contract OmnibridgeScript is Script {
+    /**
+     * @dev Checks the WETHOmnibridgeRouter passed to the ForeignOmnibridge constructor: address(0) (no router on this
+     * chain), or a contract whose bridge() is the mediator proxy. Any other address would give the strict callback to
+     * an unrelated contract.
+     */
+    function _checkWethRouter(address _router, address _mediator) internal view {
+        if (_router == address(0)) {
+            console2.log("WETH_OMNIBRIDGE_ROUTER is zero: no strict WETH router callback on this chain");
+            return;
+        }
+        require(_isContract(_router), "WETH_OMNIBRIDGE_ROUTER has no code");
+        require(
+            IWETHOmnibridgeRouterBridge(_router).bridge() == _mediator,
+            "WETH_OMNIBRIDGE_ROUTER.bridge() is not the mediator"
+        );
+    }
+
     /**
      * @dev Address that signs the broadcast transactions (--private-key, --account, --ledger, ...).
      * Must be called after vm.startBroadcast().
@@ -17,21 +38,24 @@ abstract contract OmnibridgeScript is Script {
     }
 
     /**
-     * @dev Allows the mediator to deploy tokens through the factory. Sends the call if the broadcaster owns the
+     * @dev Binds the factory to the mediator, its only deployer. Sends the call if the broadcaster owns the
      * factory, otherwise prints it for the factory owner (e.g. a Safe). Must be called after vm.startBroadcast().
+     * Reverts if the factory is already bound to another deployer: use one factory per mediator.
      */
     function _setFactoryDeployer(TokenFactory _factory, address _mediator) internal {
-        if (_factory.isDeployer(_mediator)) {
+        address deployer = _factory.deployer();
+        if (deployer == _mediator) {
             return;
         }
+        require(deployer == address(0), "token factory is bound to another deployer: use one factory per mediator");
         if (_factory.owner() == _broadcaster()) {
-            _factory.setDeployer(_mediator, true);
-            console2.log("Token factory: mediator allowed as deployer");
+            _factory.setDeployer(_mediator);
+            console2.log("Token factory: mediator set as deployer");
         } else {
-            console2.log("Token factory owner must call setDeployer(mediator, true):");
+            console2.log("Token factory owner must call setDeployer(mediator):");
             console2.log("  to:", address(_factory));
             console2.log("  data:");
-            console2.logBytes(abi.encodeWithSelector(_factory.setDeployer.selector, _mediator, true));
+            console2.logBytes(abi.encodeWithSelector(_factory.setDeployer.selector, _mediator));
         }
     }
 

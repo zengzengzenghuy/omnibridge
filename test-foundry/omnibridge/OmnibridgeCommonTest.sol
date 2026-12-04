@@ -2,6 +2,7 @@ pragma solidity 0.7.5;
 pragma abicoder v2;
 
 import "./OmnibridgeTestBase.sol";
+import "../utils/FeeOnTransferToken.sol";
 
 /**
  * @dev Foundry port of the shared part of test/omnibridge/common.test.js (runTests).
@@ -19,7 +20,9 @@ abstract contract OmnibridgeCommonTest is OmnibridgeTestBase {
         assertEq(mediator.getBridgeMode(), bytes4(0xb1516c26));
 
         (uint64 major, uint64 minor, uint64 patch) = mediator.getBridgeInterfacesVersion();
-        assertTrue(major >= 0 && minor >= 0 && patch >= 0);
+        assertEq(uint256(major), 4);
+        assertEq(uint256(minor), 0);
+        assertEq(uint256(patch), 0);
     }
 
     // =====================================================================
@@ -882,6 +885,34 @@ abstract contract OmnibridgeCommonTest is OmnibridgeTestBase {
         _assertBridged(evs[0], address(token), address(tokenReceiver), ONE, EXAMPLE_MESSAGE_ID);
 
         assertEq(tokenReceiver.data(), hex"5566");
+    }
+
+    // A fee-on-transfer native token delivers less than the bridged value: the callback reports what arrived.
+    function test_handleNativeTokensAndCall_feeOnTransferReportsDeliveredAmount() public {
+        _afterInit();
+        FeeOnTransferToken feeToken = new FeeOnTransferToken();
+        feeToken.mint(user, 10 ether);
+
+        // Lock: the mediator measures what it received, 1% less than sent.
+        vm.startPrank(user);
+        feeToken.approve(address(mediator), TWO);
+        mediator.relayTokens(IERC677(address(feeToken)), ONE);
+        mediator.relayTokens(IERC677(address(feeToken)), ONE);
+        vm.stopPrank();
+        uint256 locked = TWO - (TWO * feeToken.FEE_BPS()) / 10000;
+        assertEq(mediator.mediatorBalance(address(feeToken)), locked);
+
+        bytes memory data = _handleNativeAndCallData(address(feeToken), address(tokenReceiver), ONE, hex"5566");
+        assertTrue(_exec(EXAMPLE_MESSAGE_ID, data));
+
+        uint256 received = ONE - (ONE * feeToken.FEE_BPS()) / 10000;
+        assertEq(feeToken.balanceOf(address(tokenReceiver)), received);
+        assertEq(tokenReceiver.value(), received);
+        assertEq(tokenReceiver.token(), address(feeToken));
+        assertEq(tokenReceiver.data(), hex"5566");
+        // Accounting and limits stay on the gross value.
+        assertEq(mediator.mediatorBalance(address(feeToken)), locked - ONE);
+        assertEq(mediator.totalExecutedPerDay(address(feeToken), currentDay), ONE);
     }
 
     function test_handleNativeTokensAndCall_rejectsUnregisteredTokens() public {

@@ -6,7 +6,9 @@ const {
   FOREIGN_ERC677_TOKEN_IMAGE,
   FOREIGN_BRIDGE_OWNER,
   FOREIGN_TOKEN_NAME_SUFFIX,
+  FOREIGN_WETH_OMNIBRIDGE_ROUTER,
 } = require('../loadEnv')
+const { ZERO_ADDRESS } = require('../constants')
 
 async function deployForeign() {
   let nonce = await web3Foreign.eth.getTransactionCount(deploymentAddress)
@@ -60,8 +62,12 @@ async function deployForeign() {
   }
 
   console.log('\n[Foreign] Deploying Bridge Mediator implementation with the following parameters:')
-  console.log(`    TOKEN_NAME_SUFFIX: ${FOREIGN_TOKEN_NAME_SUFFIX}\n`)
-  const foreignBridgeImplementation = await deployContract(ForeignOmnibridge, [FOREIGN_TOKEN_NAME_SUFFIX], {
+  // The WETH router is built on top of the mediator, so a fresh deployment usually has none yet (zero address).
+  // Once it exists, upgrade to an implementation built with it (script/UpgradeOmnibridge.s.sol).
+  const wethRouter = FOREIGN_WETH_OMNIBRIDGE_ROUTER || ZERO_ADDRESS
+  console.log(`    TOKEN_NAME_SUFFIX: ${FOREIGN_TOKEN_NAME_SUFFIX}`)
+  console.log(`    WETH_OMNIBRIDGE_ROUTER: ${wethRouter}\n`)
+  const foreignBridgeImplementation = await deployContract(ForeignOmnibridge, [FOREIGN_TOKEN_NAME_SUFFIX, wethRouter], {
     network: 'foreign',
     nonce: nonce++,
   })
