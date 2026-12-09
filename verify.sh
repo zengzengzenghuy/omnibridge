@@ -14,7 +14,7 @@
 # time. So we write the known values into those placeholder slots and then compare sha256 of
 # both runtime bytecodes.
 #
-# See docs/basicomnibridge-fix.md ("Why are there differences in deployed bytecode ...").
+# See docs/GLAMSTERDAM_UPGRADE.md ("Why deployed bytecode differs from the local build").
 #
 # Usage: ./verify.sh [--no-build]
 #   ETH_RPC_URL     Ethereum RPC (default: https://ethereum-rpc.publicnode.com)
