@@ -5,7 +5,7 @@ What you need to work on this repo without looking things up on-chain. On-chain 
 change through governance, so re-check them before relying on them for anything that ships.
 
 **This branch is ahead of production.** It adds CREATE2 bridged-token deployment
-(`docs/deterministic-create2-token-deployment.md`) and the WETH router callback fix (`docs/basicomnibridge-fix.md`).
+(`docs/deterministic-create2-token-deployment.md`) and the WETH router / L1Unwrapper callback fix (`docs/GLAMSTERDAM_UPGRADE.md`).
 Neither is deployed: the production implementations still contain the older 63/64 gas check fix.
 
 ## Repo layout
@@ -19,7 +19,7 @@ Neither is deployed: the production implementations still contain the older 63/6
 | `test-e2e/` | Foundry fork tests against Ethereum + Gnosis Chain with the production AMBs. Profile `e2e`. `*To*.t.sol` bridge through a fresh mediator pair; `Upgrade.t.sol` upgrades the production proxies; `UpgradeProcedure.t.sol` runs the CREATE2 upgrade procedure (steps 1-4 of the doc) end to end; `BasicOmnibridgeReceiverCallback.t.sol` covers the WETH router callback fix (no `createFork`: run it with `--fork-url <eth rpc>`). |
 | `script/` | Foundry deploy/upgrade scripts: `DeployOmnibridge.s.sol` (mirrors `deploy/deploy.js`), `DeployTokenFactory.s.sol` (CREATE2 factory through EIP-7997), `UpgradeOmnibridge.s.sol` (new implementation + `upgradeTo`, optional `NEW_TOKEN_FACTORY`). Shared helpers in `base/OmnibridgeScript.sol`. |
 | `foundry-scripts/` | Minimal per-side scripts used for the production WETH router fix: `Deploy{Home,Foreign}Omnibridge.s.sol` deploy an implementation only, `Upgrade{Home,Foreign}Omnibridge.s.sol` print/simulate `upgradeTo` from the owner Safe. |
-| `docs/` | `deterministic-create2-token-deployment.md` (CREATE2 design, upgrade procedure, gas limit rationale), `basicomnibridge-fix.md` (WETH router griefing fix, bytecode verification), audit PDF. |
+| `docs/` | `deterministic-create2-token-deployment.md` (CREATE2 design, upgrade procedure, gas limit rationale), `GLAMSTERDAM_UPGRADE.md` (Glamsterdam upgrade: CREATE2 deployment, WETH router / L1Unwrapper fix, gas limits, procedure, bytecode verification), audit PDF. |
 | `verify.sh` | Rebuilds `HomeOmnibridge`/`ForeignOmnibridge` with a pinned toolchain and compares them to the deployed implementations (patches the `SUFFIX`/`SUFFIX_SIZE` immutables first). Reads `ETH_RPC_URL`/`GNOSIS_RPC_URL`. |
 | `deploy/` | Original JS deployment (`deploy/.env.example` lists every variable; the Foundry script reads the same ones). |
 | `ci/` | `tenderly-vnets.sh` (create/delete Tenderly VNets), `mediators-changed.sh` (decides if the upgrade test runs). |
@@ -98,15 +98,18 @@ fork URL and every test would run forked.
   the recipient and `ReceiverCallbackFailed(recipient, token, value, messageId)` is emitted.
 - The callback `value` is what `_handleTokens` returns: the amount the recipient actually received, net of the Home
   bridge fee and of any fee-on-transfer (`_releaseTokens` measures the recipient's balance on unlock). Limits,
-  `mediatorBalance` and `TokensBridged` stay on the gross amount (`docs/fix_handleToken.md`).
-- `ForeignOmnibridge` overrides it: when the recipient is the WETH router, a failed callback reverts the whole
-  message (`"WETH router callback failed"`), recoverable with `requestFailedMessageFix`. This replaces the deployed
-  63/64 gas check, which stops working after Glamsterdam.
-- The router is the constructor argument `ForeignOmnibridge(suffix, wethOmnibridgeRouter)`, stored as the immutable
-  `WETH_OMNIBRIDGE_ROUTER` (public getter). Mainnet: `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`. `address(0)`
-  disables the strict check (no router on the chain, or a fresh mediator whose router isn't deployed yet). A
-  redeployed router needs a new implementation. `UpgradeOmnibridge.s.sol` requires `WETH_OMNIBRIDGE_ROUTER` on the
-  foreign side and checks that its `bridge()` is the proxy.
+  `mediatorBalance` and `TokensBridged` stay on the gross amount (`docs/GLAMSTERDAM_UPGRADE.md`).
+- `ForeignOmnibridge` overrides it: when the recipient is the WETH router or the L1Unwrapper, a failed callback
+  reverts the whole message (`"callback failed"`), recoverable with `requestFailedMessageFix`. This replaces the
+  deployed 63/64 gas check, which stops working after Glamsterdam.
+- Both are constructor arguments, `ForeignOmnibridge(suffix, wethOmnibridgeRouter, l1Unwrapper)`, stored as the
+  immutables `WETH_OMNIBRIDGE_ROUTER` and `L1_UNWRAPPER` (public getters). Mainnet: router
+  `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`, L1Unwrapper `0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd`.
+  `address(0)` disables that strict check (none on the chain, or a fresh mediator whose router/unwrapper isn't
+  deployed yet). A redeployed router or unwrapper needs a new implementation. `UpgradeOmnibridge.s.sol` requires
+  `WETH_OMNIBRIDGE_ROUTER` and `L1_UNWRAPPER` on the foreign side and checks that each non-zero one has a `bridge()`
+  equal to the proxy. `DeployOmnibridge.s.sol` / `deploy.js` read `FOREIGN_WETH_OMNIBRIDGE_ROUTER` and
+  `FOREIGN_L1_UNWRAPPER`, defaulting to zero.
 
 ### Interface versions (this branch, not deployed)
 

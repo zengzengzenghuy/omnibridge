@@ -65,6 +65,8 @@ abstract contract E2EBase is TestHelpers {
     address internal constant HOME_OMNIBRIDGE = 0xf6A78083ca3e2a662D6dd1703c939c8aCE2e268d;
     // WETHOmnibridgeRouter on Ethereum mainnet, built on top of FOREIGN_OMNIBRIDGE.
     address internal constant WETH_OMNIBRIDGE_ROUTER = 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a;
+    // L1Unwrapper on Ethereum mainnet, built on top of FOREIGN_OMNIBRIDGE.
+    address internal constant L1_UNWRAPPER = 0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd;
 
     bytes32 internal constant USER_REQUEST_FOR_AFFIRMATION = keccak256("UserRequestForAffirmation(bytes32,bytes)");
     bytes32 internal constant USER_REQUEST_FOR_SIGNATURE = keccak256("UserRequestForSignature(bytes32,bytes)");
@@ -140,7 +142,7 @@ abstract contract E2EBase is TestHelpers {
         EternalStorageProxy homeProxy = new EternalStorageProxy();
 
         vm.selectFork(foreignFork);
-        foreignProxy.upgradeTo(1, address(new ForeignOmnibridge(FOREIGN_SUFFIX, address(0)))); // no router for a fresh proxy
+        foreignProxy.upgradeTo(1, address(new ForeignOmnibridge(FOREIGN_SUFFIX, address(0), address(0)))); // no router or unwrapper for a fresh proxy
         foreignMediator = ForeignOmnibridge(address(foreignProxy));
         TokenFactory foreignFactory = _deployTokenFactory();
         foreignMediator.initialize(

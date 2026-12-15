@@ -71,7 +71,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
     // Step 2: new mediator implementation with the live name suffix.
     function _step2_deployImplementation(uint256 _fork, bool _isHome) internal returns (address) {
         vm.selectFork(_fork);
-        return _isHome ? address(new HomeOmnibridge(HOME_SUFFIX)) : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER));
+        return _isHome ? address(new HomeOmnibridge(HOME_SUFFIX)) : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER, L1_UNWRAPPER));
     }
 
     // Step 3: raise the Gnosis gas limits for deploy messages to Ethereum.

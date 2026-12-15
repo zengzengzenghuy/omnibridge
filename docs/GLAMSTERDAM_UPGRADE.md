@@ -1,6 +1,6 @@
 # Glamsterdam upgrade: CREATE2 token deployment and WETH router fix for the Omnibridge
 
-Before Ethereum's Glamsterdam hard fork, both Omnibridge mediators must be upgraded and six gas limits raised. Glamsterdam makes creating state much more expensive, and the gas limits signed into bridge messages today become too small. Without this upgrade, the first transfer of any new token fails in both directions, and some WETH-to-ETH claims can be recorded as delivered while the ETH never reaches the user. The upgrade deploys new bridged tokens with CREATE2 through a new `TokenFactory`, makes a failed WETH router callback revert the whole claim, and raises the gas limits so that both paths fit under the new gas costs.
+Before Ethereum's Glamsterdam hard fork, both Omnibridge mediators must be upgraded and six gas limits raised. Glamsterdam makes creating state much more expensive, and the gas limits signed into bridge messages today become too small. Without this upgrade, the first transfer of any new token fails in both directions, and some WETH-to-ETH claims can be recorded as delivered while the ETH never reaches the user. The upgrade deploys new bridged tokens with CREATE2 through a new `TokenFactory`, makes a failed WETH router or L1Unwrapper callback revert the whole claim, and raises the gas limits so that both paths fit under the new gas costs.
 
 |                      |                                                                                                                                                                                                                         |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -29,6 +29,8 @@ Several of today's limits become too small, which causes two problems in the Omn
 2. the mediator call succeeds, so the AMB marks the message as relayed with status `true`;
 3. the WETH stays in the router. The message cannot be claimed again or refunded (`requestFailedMessageFix` requires a failed status), and the router holds no per-user accounting.
 
+The `L1Unwrapper` (`0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd`) unwraps bridged WETH in its `onTokenBridged` callback the same way, so its claims have the same problem.
+
 The currently deployed mediator guards this with a 63/64 gas check: after a failed callback it reverts if the leftover gas looks like an out-of-gas. Glamsterdam breaks that check. State-creation gas is refunded immediately when a slot set in the same transaction is cleared, and is credited back to the caller when an inner frame reverts. The WETH path does both (`WETH.balanceOf[router]` is set by the transfer and cleared by `withdraw`, and the router reverts when the send fails), so a starved callback can return far more than 1/64 and the check lets the claim settle with the WETH stranded. Mainnet fork tests also show the unwrap callback needing up to 635,666 gas when the user is an EIP-7702 account, above the 600,000 carried by WETH-to-ETH messages.
 
 ## What the upgrade includes
@@ -50,15 +52,21 @@ Unchanged: tokens already bridged keep their address (the stored pair wins), and
 
 Deploying a token now costs more, because the initialization code moved from the `TokenProxy` constructor into its runtime code (328 → 1,394 bytes). Before Glamsterdam the first transfer needs about 751k gas, already above the 600,000 default. Under Glamsterdam it needs the 4.3M–4.6M above. Design details: [`docs/deterministic-create2-token-deployment.md`](deterministic-create2-token-deployment.md).
 
-### WETH router fix
+### WETH router and L1Unwrapper fix
 
-`ForeignOmnibridge` overrides `_receiverCallback` and requires the callback to succeed when the recipient is the WETH router:
+`ForeignOmnibridge` overrides `_receiverCallback` and requires the callback to succeed when the recipient is the WETH router or the L1Unwrapper:
 
 ```solidity
 address public immutable WETH_OMNIBRIDGE_ROUTER;
+address public immutable L1_UNWRAPPER;
 
-constructor(string memory _suffix, address _wethOmnibridgeRouter) BasicOmnibridge(_suffix) {
+constructor(
+    string memory _suffix,
+    address _wethOmnibridgeRouter,
+    address _l1Unwrapper
+) BasicOmnibridge(_suffix) {
     WETH_OMNIBRIDGE_ROUTER = _wethOmnibridgeRouter;
+    L1_UNWRAPPER = _l1Unwrapper;
 }
 
 function _receiverCallback(address _recipient, address _token, uint256 _value, bytes memory _data)
@@ -66,11 +74,12 @@ function _receiverCallback(address _recipient, address _token, uint256 _value, b
     override
 {
     address router = WETH_OMNIBRIDGE_ROUTER;
-    if (router != address(0) && _recipient == router) {
+    address unwrapper = L1_UNWRAPPER;
+    if ((router != address(0) && _recipient == router) || (unwrapper != address(0) && _recipient == unwrapper)) {
         (bool success, ) = _recipient.call(
             abi.encodeWithSelector(IERC20Receiver.onTokenBridged.selector, _token, _value, _data)
         );
-        require(success, "WETH router callback failed");
+        require(success, "callback failed");
     } else {
         super._receiverCallback(_recipient, _token, _value, _data);
     }
@@ -79,7 +88,7 @@ function _receiverCallback(address _recipient, address _token, uint256 _value, b
 
 If `onTokenBridged` fails for any reason, out of gas included, the whole `handleNativeTokensAndCall` reverts, undoing the WETH transfer before it. The claim either completes in full or does not happen. The check does not read `gasleft()`, so it holds under any gas schedule.
 
-The router is a constructor argument, not a hard-coded address: on Ethereum mainnet it is `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`; `address(0)` means the chain has no router.
+Both addresses are constructor arguments, not hard-coded: on Ethereum mainnet the router is `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a` and the L1Unwrapper is `0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd`. `address(0)` means the chain has no such contract and turns its check off. The deploy and upgrade scripts check that a non-zero address has code and that its `bridge()` is the mediator.
 
 `BasicOmnibridge._receiverCallback` keeps the old tolerant behaviour for every other recipient and now emits an event when the callback fails:
 
@@ -87,12 +96,12 @@ The router is a constructor argument, not a hard-coded address: on Ethereum main
 event ReceiverCallbackFailed(address indexed recipient, address indexed token, uint256 value, bytes32 indexed messageId);
 ```
 
-After the fix, a starved WETH router claim ends as:
+After the fix, a starved WETH router or L1Unwrapper claim ends as:
 
-| Claim function               | Before                                             | After                                                                        |
-| ---------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `executeSignatures`          | Recorded as delivered, WETH stranded in the router | Recorded as **failed**; `requestFailedMessageFix` refunds the WETH on Gnosis |
-| `safeExecuteSignaturesWith*` | Recorded as delivered, WETH stranded in the router | Whole transaction reverts; the message stays claimable                       |
+| Claim function               | Before                                               | After                                                                        |
+| ---------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `executeSignatures`          | Recorded as delivered, WETH stranded in the receiver | Recorded as **failed**; `requestFailedMessageFix` refunds the WETH on Gnosis |
+| `safeExecuteSignaturesWith*` | Recorded as delivered, WETH stranded in the receiver | Whole transaction reverts; the message stays claimable                       |
 
 ### Foreign AMB change shipped alongside
 
@@ -154,7 +163,7 @@ All steps happen before the Glamsterdam fork.
 
    The factory address depends only on the deployer key and `TOKEN_FACTORY_SALT`; use a different salt for each mediator.
 
-4. **Deploy the mediator implementation** on each chain with [`script/UpgradeOmnibridge.s.sol`](../script/UpgradeOmnibridge.s.sol): `MEDIATOR_SIDE` = `home` / `foreign`, `TOKEN_NAME_SUFFIX` = `" from Mainnet"` / `" from xDai"`, `NEW_TOKEN_FACTORY` = the step 3 factory, and on Ethereum `WETH_OMNIBRIDGE_ROUTER` = `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`. It prints the upgrade batch and the rollback batch.
+4. **Deploy the mediator implementation** on each chain with [`script/UpgradeOmnibridge.s.sol`](../script/UpgradeOmnibridge.s.sol): `MEDIATOR_SIDE` = `home` / `foreign`, `TOKEN_NAME_SUFFIX` = `" from Mainnet"` / `" from xDai"`, `NEW_TOKEN_FACTORY` = the step 3 factory, and on Ethereum `WETH_OMNIBRIDGE_ROUTER` = `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a` and `L1_UNWRAPPER` = `0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd` (both required on the foreign side; pass the zero address on a chain without one). It prints the upgrade batch and the rollback batch.
 5. **Upgrade** from each chain's Safe, in one `MultiSendCallOnly` transaction: `upgradeTo(version + 1, newImplementation)`, then `setTokenFactory(newTokenFactory)`. The two calls must never run separately: the new implementation only works with the new factory, and the old one calls `deploy` with four arguments.
 
 - Step 1 & 5 may be executed in one batch Safe tx per chain.
@@ -169,19 +178,20 @@ Check after the upgrade, on each chain:
 - `mediator.tokenFactory() == newFactory`, `mediator.getBridgeInterfacesVersion() == (4, 0, 0)`
 - `factory.deployer() == mediator`, `factory.owner() == owner Safe`, `factory.tokenImage() == image`, `factory.getModuleInterfacesVersion() == (2, 0, 0)`
 - Ethereum: `mediator.WETH_OMNIBRIDGE_ROUTER() == 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`
+- Ethereum: `mediator.L1_UNWRAPPER() == 0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd`
 - Bridge a token that was never bridged and check it lands at `mediator.bridgedTokenAddressOrPredicted(token)`.
 
 ## Impact on users and integrators
 
-| If you…                                                     | What changes                                                                                                                | What to do                                                                                                                              |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Have pending Gnosis → Ethereum withdrawals                  | Messages signed with the old 600,000 limit are not safe after the fork                                                      | Claim them before the cutoff; the bridge operator claims the rest                                                                       |
-| Claim Gnosis → Ethereum messages with `executeSignatures`   | Messages reserve more gas: 1M for WETH-to-ETH unwraps, 4.8M for new-token deploys, 600k for the rest                        | Set the transaction gas limit to about 1.05M+ for unwraps and about 4.9–5M+ for deploys                                                 |
-| Claim with `safeExecuteSignaturesWith*`                     | A failed WETH router callback reverts the claim, and the AMB reverts claims that give the mediator less than the header gas | Pass `_gas` ≥ the header gas limit; for auto gas send about 1.6M+ transaction gas for a 1M message. On revert, send again with more gas |
-| Estimate gas for claims                                     | Estimates made before the fork are too low after it                                                                         | Estimate under Glamsterdam rules and keep a margin                                                                                      |
-| Receive tokens with a callback (`*AndCall`) on either chain | Failed callbacks of receivers other than the WETH router emit `ReceiverCallbackFailed`; tokens are still delivered          | Watch `ReceiverCallbackFailed`. Your receiver gets its header gas, not more                                                             |
-| Look up bridged token addresses                             | New bridged tokens are deployed with CREATE2                                                                                | Use `mediator.bridgedTokenAddressOrPredicted(token)`. Existing token addresses do not change                                            |
-| Deploy the mediator on another network                      | The WETH router is a `ForeignOmnibridge` constructor argument                                                               | Pass your network's router, or `address(0)` if there is none                                                                            |
+| If you…                                                     | What changes                                                                                                                               | What to do                                                                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Have pending Gnosis → Ethereum withdrawals                  | Messages signed with the old 600,000 limit are not safe after the fork                                                                     | Claim them before the cutoff; the bridge operator claims the rest                                                                       |
+| Claim Gnosis → Ethereum messages with `executeSignatures`   | Messages reserve more gas: 1M for WETH-to-ETH unwraps, 4.8M for new-token deploys, 600k for the rest                                       | Set the transaction gas limit to about 1.05M+ for unwraps and about 4.9–5M+ for deploys                                                 |
+| Claim with `safeExecuteSignaturesWith*`                     | A failed WETH router or L1Unwrapper callback reverts the claim, and the AMB reverts claims that give the mediator less than the header gas | Pass `_gas` ≥ the header gas limit; for auto gas send about 1.6M+ transaction gas for a 1M message. On revert, send again with more gas |
+| Estimate gas for claims                                     | Estimates made before the fork are too low after it                                                                                        | Estimate under Glamsterdam rules and keep a margin                                                                                      |
+| Receive tokens with a callback (`*AndCall`) on either chain | Failed callbacks of receivers other than the WETH router and L1Unwrapper emit `ReceiverCallbackFailed`; tokens are still delivered         | Watch `ReceiverCallbackFailed`. Your receiver gets its header gas, not more                                                             |
+| Look up bridged token addresses                             | New bridged tokens are deployed with CREATE2                                                                                               | Use `mediator.bridgedTokenAddressOrPredicted(token)`. Existing token addresses do not change                                            |
+| Deploy the mediator on another network                      | The WETH router and the L1Unwrapper are `ForeignOmnibridge` constructor arguments                                                          | Pass your network's addresses, or `address(0)` for any that does not exist                                                              |
 
 Ethereum → Gnosis messages now all carry 5M gas. Validators pay for executing them on Gnosis, so senders on Ethereum see no change. Bridge fees do not change.
 
@@ -190,9 +200,9 @@ Ethereum → Gnosis messages now all carry 5M gas. Validators pay for executing 
 | File                                               | What it checks                                                                                                                                             |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test-foundry/factory/TokenFactory.t.sol`          | CREATE2 deploy, address prediction, single set-once deployer, access control                                                                               |
-| `test-foundry/omnibridge/ForeignOmnibridge.t.sol`  | WETH router callback must succeed; other receivers keep the lenient callback; `address(0)` disables the strict check                                       |
+| `test-foundry/omnibridge/ForeignOmnibridge.t.sol`  | WETH router and L1Unwrapper callbacks must succeed; other receivers keep the lenient callback; `address(0)` disables each strict check                     |
 | `test-foundry/omnibridge/OmnibridgeCommonTest.sol` | `_handleTokens` reports the delivered amount for fee-on-transfer tokens                                                                                    |
-| `test-foundry/script/UpgradeOmnibridge.t.sol`      | The upgrade script builds the correct upgrade and rollback batches                                                                                         |
+| `test-foundry/script/UpgradeOmnibridge.t.sol`      | The upgrade script builds the correct upgrade and rollback batches; checks the WETH router and L1Unwrapper addresses                                       |
 | `test-e2e/BasicOmnibridgeReceiverCallback.t.sol`   | Mainnet fork: a starved WETH router claim reverts or fails recoverably instead of stranding WETH                                                           |
 | `test-e2e/UpgradeProcedure.t.sol`                  | Ethereum and Gnosis forks: runs the upgrade procedure against the production mediators, then bridges a new token each way and checks the predicted address |
 
@@ -271,4 +281,4 @@ HomeOmnibridge     @19855  SUFFIX_SIZE
   explorer    : 0x000000000000000000000000000000000000000000000000000000000000000d   13
 ```
 
-The new implementations from this upgrade use the same immutables, so the same patching applies to them once deployed. `ForeignOmnibridge` also has the `WETH_OMNIBRIDGE_ROUTER` immutable, which `verify.sh` does not patch yet.
+The new implementations from this upgrade use the same immutables, so the same patching applies to them once deployed. `ForeignOmnibridge` also has the `WETH_OMNIBRIDGE_ROUTER` and `L1_UNWRAPPER` immutables, which `verify.sh` does not patch yet.

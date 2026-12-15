@@ -7,6 +7,7 @@ import "../../contracts/upgradeable_contracts/modules/factory/TokenFactory.sol";
 /**
  * @dev Shared helpers for Omnibridge deployment scripts.
  */
+// bridge() getter of the WETHOmnibridgeRouter and the L1Unwrapper.
 interface IWETHOmnibridgeRouterBridge {
     function bridge() external view returns (address);
 }
@@ -18,14 +19,25 @@ abstract contract OmnibridgeScript is Script {
      * an unrelated contract.
      */
     function _checkWethRouter(address _router, address _mediator) internal view {
-        if (_router == address(0)) {
-            console2.log("WETH_OMNIBRIDGE_ROUTER is zero: no strict WETH router callback on this chain");
+        _checkStrictReceiver("WETH_OMNIBRIDGE_ROUTER", _router, _mediator);
+    }
+
+    /**
+     * @dev Same as _checkWethRouter, for the L1Unwrapper passed to the ForeignOmnibridge constructor.
+     */
+    function _checkL1Unwrapper(address _unwrapper, address _mediator) internal view {
+        _checkStrictReceiver("L1_UNWRAPPER", _unwrapper, _mediator);
+    }
+
+    function _checkStrictReceiver(string memory _name, address _receiver, address _mediator) internal view {
+        if (_receiver == address(0)) {
+            console2.log(string(abi.encodePacked(_name, " is zero: no strict callback for it on this chain")));
             return;
         }
-        require(_isContract(_router), "WETH_OMNIBRIDGE_ROUTER has no code");
+        require(_isContract(_receiver), string(abi.encodePacked(_name, " has no code")));
         require(
-            IWETHOmnibridgeRouterBridge(_router).bridge() == _mediator,
-            "WETH_OMNIBRIDGE_ROUTER.bridge() is not the mediator"
+            IWETHOmnibridgeRouterBridge(_receiver).bridge() == _mediator,
+            string(abi.encodePacked(_name, ".bridge() is not the mediator"))
         );
     }
 

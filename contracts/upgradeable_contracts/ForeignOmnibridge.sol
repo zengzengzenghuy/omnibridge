@@ -21,12 +21,23 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
     // address(0) disables the check (no router on this chain). A redeployed router needs a new implementation.
     address public immutable WETH_OMNIBRIDGE_ROUTER;
 
+    // L1Unwrapper of this chain, whose bridge() is this mediator. Like the WETH router, it unwraps bridged WETH in its
+    // onTokenBridged callback, so that callback must not be allowed to fail silently.
+    // address(0) disables the check (no unwrapper on this chain). A redeployed unwrapper needs a new implementation.
+    address public immutable L1_UNWRAPPER;
+
     /**
      * @param _suffix suffix appended to the names of bridged tokens.
      * @param _wethOmnibridgeRouter WETHOmnibridgeRouter served by this mediator, or address(0) if there is none.
+     * @param _l1Unwrapper L1Unwrapper served by this mediator, or address(0) if there is none.
      */
-    constructor(string memory _suffix, address _wethOmnibridgeRouter) BasicOmnibridge(_suffix) {
+    constructor(
+        string memory _suffix,
+        address _wethOmnibridgeRouter,
+        address _l1Unwrapper
+    ) BasicOmnibridge(_suffix) {
         WETH_OMNIBRIDGE_ROUTER = _wethOmnibridgeRouter;
+        L1_UNWRAPPER = _l1Unwrapper;
     }
 
     /**
@@ -177,21 +188,22 @@ contract ForeignOmnibridge is BasicOmnibridge, GasLimitManager, InterestConnecto
     }
 
     /**
-     * @dev Same as BasicOmnibridge, except that a failed callback on the WETH router reverts the whole
-     * message. Otherwise a relayer could starve the callback of gas and leave the WETH stuck in the router.
+     * @dev Same as BasicOmnibridge, except that a failed callback on the WETH router or the L1Unwrapper reverts
+     * the whole message. Otherwise a relayer could starve the callback of gas and leave the WETH stuck there.
      * A reverted message stays recoverable through requestFailedMessageFix.
-     * Without a configured router (address(0)), every recipient gets the BasicOmnibridge behaviour.
+     * An unconfigured receiver (address(0)) never matches, so other recipients get the BasicOmnibridge behaviour.
      */
     function _receiverCallback(address _recipient, address _token, uint256 _value, bytes memory _data)
         internal
         override
     {
         address router = WETH_OMNIBRIDGE_ROUTER;
-        if (router != address(0) && _recipient == router) {
+        address unwrapper = L1_UNWRAPPER;
+        if ((router != address(0) && _recipient == router) || (unwrapper != address(0) && _recipient == unwrapper)) {
             (bool success, ) = _recipient.call(
                 abi.encodeWithSelector(IERC20Receiver.onTokenBridged.selector, _token, _value, _data)
             );
-            require(success, "WETH router callback failed");
+            require(success, "callback failed");
         } else {
             super._receiverCallback(_recipient, _token, _value, _data);
         }

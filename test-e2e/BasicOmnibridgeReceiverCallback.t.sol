@@ -94,6 +94,7 @@ contract BasicOmnibridgeReceiverCallbackTest is Test {
     address constant OMNIBRIDGE = 0x88ad09518695c6c3712AC10a214bE5109a655671;
     address constant AMB = 0x4C36d2919e407f0Cc2Ee3c993ccF8ac26d9CE64e;
     address constant WETH_ROUTER = 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a;
+    address constant L1_UNWRAPPER = 0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd;
     address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
     address constant BRIDGE_OWNER = 0x42F38ec5A75acCEc50054671233dfAC9C0E7A3F6;
     address constant VALIDATOR_CONTRACT = 0xed84a648b3c51432ad0fD1C2cD2C45677E9d4064;
@@ -121,7 +122,7 @@ contract BasicOmnibridgeReceiverCallbackTest is Test {
     ForeignOmnibridge newForeignOmnibridgeImpl;
 
     function setUp() public {
-        newForeignOmnibridgeImpl = new ForeignOmnibridge("on_ETH", WETH_ROUTER);
+        newForeignOmnibridgeImpl = new ForeignOmnibridge("on_ETH", WETH_ROUTER, L1_UNWRAPPER);
 
         // create mock bridge validator + add into validator list + set threshold to 1
         bridgeValidator = _createMockBridgeValidator();

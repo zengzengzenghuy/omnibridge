@@ -25,6 +25,8 @@ import "../contracts/upgradeable_contracts/ForeignOmnibridge.sol";
  *   WETH_OMNIBRIDGE_ROUTER  foreign side only, required: WETHOmnibridgeRouter whose bridge() is MEDIATOR, or
  *                        0x0000000000000000000000000000000000000000 if the chain has none. It is compiled into the
  *                        implementation as an immutable.
+ *   L1_UNWRAPPER         foreign side only, required: L1Unwrapper whose bridge() is MEDIATOR, or
+ *                        0x0000000000000000000000000000000000000000 if the chain has none. Also an immutable.
  *
  * upgradeTo needs the proxy's upgradeability owner, setTokenFactory needs the bridge owner and setDeployer needs the
  * factory owner. All of them must be the same account, so the batch can run from one place:
@@ -51,19 +53,23 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         uint256 newVersion;
         bool needsDeployer;
         address wethRouter; // foreign side only
+        address l1Unwrapper; // foreign side only
     }
 
     function run() external returns (address) {
         string memory side = vm.envString("MEDIATOR_SIDE");
-        // No default on the foreign side: a missing router would silently drop the strict WETH router callback.
-        address wethRouter = _equal(side, "foreign") ? vm.envAddress("WETH_OMNIBRIDGE_ROUTER") : address(0);
+        // No default on the foreign side: a missing address would silently drop its strict callback.
+        bool foreign = _equal(side, "foreign");
+        address wethRouter = foreign ? vm.envAddress("WETH_OMNIBRIDGE_ROUTER") : address(0);
+        address l1Unwrapper = foreign ? vm.envAddress("L1_UNWRAPPER") : address(0);
         return
             _run(
                 vm.envAddress("MEDIATOR"),
                 side,
                 vm.envString("TOKEN_NAME_SUFFIX"),
                 vm.envOr("NEW_TOKEN_FACTORY", address(0)),
-                wethRouter
+                wethRouter,
+                l1Unwrapper
             );
     }
 
@@ -72,19 +78,23 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         string memory _side,
         string memory _suffix,
         address _newFactory,
-        address _wethRouter
+        address _wethRouter,
+        address _l1Unwrapper
     ) internal returns (address) {
         Context memory c = _loadAndCheck(_mediator, _newFactory);
         if (_equal(_side, "foreign")) {
             _checkWethRouter(_wethRouter, address(c.proxy));
+            _checkL1Unwrapper(_l1Unwrapper, address(c.proxy));
             c.wethRouter = _wethRouter;
+            c.l1Unwrapper = _l1Unwrapper;
         } else {
             require(_wethRouter == address(0), "WETH_OMNIBRIDGE_ROUTER is only used on the foreign side");
+            require(_l1Unwrapper == address(0), "L1_UNWRAPPER is only used on the foreign side");
         }
 
         vm.startBroadcast();
         address sender = _broadcaster();
-        c.implementation = _deployImplementation(_side, _suffix, _wethRouter);
+        c.implementation = _deployImplementation(_side, _suffix, _wethRouter, _l1Unwrapper);
         console2.log("New implementation:", c.implementation);
 
         Call[] memory batch = _upgradeBatch(c);
@@ -137,15 +147,17 @@ contract UpgradeOmnibridge is OmnibridgeScript {
         }
     }
 
-    function _deployImplementation(string memory _side, string memory _suffix, address _wethRouter)
-        internal
-        returns (address)
-    {
+    function _deployImplementation(
+        string memory _side,
+        string memory _suffix,
+        address _wethRouter,
+        address _l1Unwrapper
+    ) internal returns (address) {
         if (_equal(_side, "home")) {
             return address(new HomeOmnibridge(_suffix));
         }
         if (_equal(_side, "foreign")) {
-            return address(new ForeignOmnibridge(_suffix, _wethRouter));
+            return address(new ForeignOmnibridge(_suffix, _wethRouter, _l1Unwrapper));
         }
         revert("MEDIATOR_SIDE must be home or foreign");
     }
@@ -217,6 +229,12 @@ contract UpgradeOmnibridge is OmnibridgeScript {
             require(
                 ForeignOmnibridge(address(c.proxy)).WETH_OMNIBRIDGE_ROUTER() == c.wethRouter,
                 "post-check: WETH router"
+            );
+        }
+        if (c.l1Unwrapper != address(0)) {
+            require(
+                ForeignOmnibridge(address(c.proxy)).L1_UNWRAPPER() == c.l1Unwrapper,
+                "post-check: L1Unwrapper"
             );
         }
     }

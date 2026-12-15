@@ -110,8 +110,11 @@ contract DeployOmnibridge is OmnibridgeScript {
         // Once it exists, upgrade to an implementation built with it (UpgradeOmnibridge.s.sol, WETH_OMNIBRIDGE_ROUTER).
         address wethRouter = vm.envOr("FOREIGN_WETH_OMNIBRIDGE_ROUTER", address(0));
         _checkWethRouter(wethRouter, address(foreign.proxy));
+        // Same for the L1Unwrapper (UpgradeOmnibridge.s.sol, L1_UNWRAPPER).
+        address l1Unwrapper = vm.envOr("FOREIGN_L1_UNWRAPPER", address(0));
+        _checkL1Unwrapper(l1Unwrapper, address(foreign.proxy));
         address implementation =
-            address(new ForeignOmnibridge(vm.envString("FOREIGN_TOKEN_NAME_SUFFIX"), wethRouter));
+            address(new ForeignOmnibridge(vm.envString("FOREIGN_TOKEN_NAME_SUFFIX"), wethRouter, l1Unwrapper));
         console2.log("[Foreign] Bridge Mediator implementation:", implementation);
         foreign.proxy.upgradeTo(1, implementation);
         vm.stopBroadcast();

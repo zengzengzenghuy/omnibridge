@@ -7,6 +7,7 @@ const {
   FOREIGN_BRIDGE_OWNER,
   FOREIGN_TOKEN_NAME_SUFFIX,
   FOREIGN_WETH_OMNIBRIDGE_ROUTER,
+  FOREIGN_L1_UNWRAPPER,
 } = require('../loadEnv')
 const { ZERO_ADDRESS } = require('../constants')
 
@@ -64,13 +65,20 @@ async function deployForeign() {
   console.log('\n[Foreign] Deploying Bridge Mediator implementation with the following parameters:')
   // The WETH router is built on top of the mediator, so a fresh deployment usually has none yet (zero address).
   // Once it exists, upgrade to an implementation built with it (script/UpgradeOmnibridge.s.sol).
+  // Same for the L1Unwrapper.
   const wethRouter = FOREIGN_WETH_OMNIBRIDGE_ROUTER || ZERO_ADDRESS
+  const l1Unwrapper = FOREIGN_L1_UNWRAPPER || ZERO_ADDRESS
   console.log(`    TOKEN_NAME_SUFFIX: ${FOREIGN_TOKEN_NAME_SUFFIX}`)
-  console.log(`    WETH_OMNIBRIDGE_ROUTER: ${wethRouter}\n`)
-  const foreignBridgeImplementation = await deployContract(ForeignOmnibridge, [FOREIGN_TOKEN_NAME_SUFFIX, wethRouter], {
-    network: 'foreign',
-    nonce: nonce++,
-  })
+  console.log(`    WETH_OMNIBRIDGE_ROUTER: ${wethRouter}`)
+  console.log(`    L1_UNWRAPPER: ${l1Unwrapper}\n`)
+  const foreignBridgeImplementation = await deployContract(
+    ForeignOmnibridge,
+    [FOREIGN_TOKEN_NAME_SUFFIX, wethRouter, l1Unwrapper],
+    {
+      network: 'foreign',
+      nonce: nonce++,
+    }
+  )
   console.log('[Foreign] Bridge Mediator Implementation: ', foreignBridgeImplementation.options.address)
 
   console.log('\n[Foreign] Hooking up Mediator storage to Mediator implementation')

@@ -32,7 +32,7 @@ contract UpgradeE2ETest is E2EBase {
 
         address implementation = _isHome
             ? address(new HomeOmnibridge(HOME_SUFFIX))
-            : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER));
+            : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER, L1_UNWRAPPER));
         address factory = address(mediator.tokenFactory());
         uint256 newVersion = proxy.version() + 1;
 

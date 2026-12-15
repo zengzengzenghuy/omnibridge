@@ -20,7 +20,7 @@ contract UpgradeOmnibridgeHarness is UpgradeOmnibridge {
         string memory _suffix,
         address _newFactory
     ) external returns (address) {
-        return _run(_mediator, _side, _suffix, _newFactory, address(0));
+        return _run(_mediator, _side, _suffix, _newFactory, address(0), address(0));
     }
 
     function runWithRouter(
@@ -28,13 +28,18 @@ contract UpgradeOmnibridgeHarness is UpgradeOmnibridge {
         string memory _side,
         string memory _suffix,
         address _newFactory,
-        address _wethRouter
+        address _wethRouter,
+        address _l1Unwrapper
     ) external returns (address) {
-        return _run(_mediator, _side, _suffix, _newFactory, _wethRouter);
+        return _run(_mediator, _side, _suffix, _newFactory, _wethRouter, _l1Unwrapper);
     }
 
     function checkWethRouter(address _router, address _mediator) external view {
         _checkWethRouter(_router, _mediator);
+    }
+
+    function checkL1Unwrapper(address _unwrapper, address _mediator) external view {
+        _checkL1Unwrapper(_unwrapper, _mediator);
     }
 
     // The upgrade and rollback batches the script prints for a Safe, for a given new implementation.
@@ -197,7 +202,28 @@ contract UpgradeOmnibridgeScriptTest is OmnibridgeTestBase {
         address router = address(new MockWethRouter(address(proxy)));
 
         vm.expectRevert(bytes("WETH_OMNIBRIDGE_ROUTER is only used on the foreign side"));
-        script.runWithRouter(address(proxy), "home", SUFFIX, factoryArg, router);
+        script.runWithRouter(address(proxy), "home", SUFFIX, factoryArg, router, address(0));
+    }
+
+    function test_checkL1Unwrapper() public {
+        script.checkL1Unwrapper(address(0), address(proxy));
+        script.checkL1Unwrapper(address(new MockWethRouter(address(proxy))), address(proxy));
+
+        address eoa = makeAddr("eoa");
+        vm.expectRevert(bytes("L1_UNWRAPPER has no code"));
+        script.checkL1Unwrapper(eoa, address(proxy));
+
+        address otherUnwrapper = address(new MockWethRouter(makeAddr("otherMediator")));
+        vm.expectRevert(bytes("L1_UNWRAPPER.bridge() is not the mediator"));
+        script.checkL1Unwrapper(otherUnwrapper, address(proxy));
+    }
+
+    function test_revertsWhenL1UnwrapperGivenOnHomeSide() public {
+        _transferAllOwnership(broadcaster);
+        address unwrapper = address(new MockWethRouter(address(proxy)));
+
+        vm.expectRevert(bytes("L1_UNWRAPPER is only used on the foreign side"));
+        script.runWithRouter(address(proxy), "home", SUFFIX, factoryArg, address(0), unwrapper);
     }
 
     function test_revertsWhenNewFactoryIsBoundToAnotherDeployer() public {

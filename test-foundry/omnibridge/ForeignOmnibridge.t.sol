@@ -21,7 +21,7 @@ contract ForeignOmnibridgeTest is OmnibridgeCommonTest {
     }
 
     function _deployMediator() internal override returns (address) {
-        return address(new ForeignOmnibridge(SUFFIX, address(0)));
+        return address(new ForeignOmnibridge(SUFFIX, address(0), address(0)));
     }
 
     function _foreign() internal view returns (ForeignOmnibridge) {
@@ -35,9 +35,10 @@ contract ForeignOmnibridgeTest is OmnibridgeCommonTest {
     bytes32 internal constant RECEIVER_CALLBACK_FAILED_SIG =
         keccak256("ReceiverCallbackFailed(address,address,uint256,bytes32)");
 
-    // Replaces the mediator with one built for `_router`, on its own factory, initialized, with two tokens locked.
-    function _mediatorWithRouter(address _router) internal {
-        mediator = BasicOmnibridge(address(new ForeignOmnibridge(SUFFIX, _router)));
+    // Replaces the mediator with one built for `_router` and `_unwrapper`, on its own factory, initialized, with two
+    // tokens locked.
+    function _mediatorWith(address _router, address _unwrapper) internal {
+        mediator = BasicOmnibridge(address(new ForeignOmnibridge(SUFFIX, _router, _unwrapper)));
         tokenFactory = new TokenFactory(owner, tokenImage);
         vm.prank(owner);
         tokenFactory.setDeployer(address(mediator));
@@ -52,12 +53,12 @@ contract ForeignOmnibridgeTest is OmnibridgeCommonTest {
         assertEq(_foreign().WETH_OMNIBRIDGE_ROUTER(), address(0));
 
         address router = makeAddr("router");
-        assertEq(new ForeignOmnibridge(SUFFIX, router).WETH_OMNIBRIDGE_ROUTER(), router);
+        assertEq(new ForeignOmnibridge(SUFFIX, router, address(0)).WETH_OMNIBRIDGE_ROUTER(), router);
     }
 
     function test_wethRouter_failedCallbackRevertsMessage() public {
         address router = address(new RevertingTokenReceiver());
-        _mediatorWithRouter(router);
+        _mediatorWith(router, address(0));
 
         assertTrue(!_exec(EXAMPLE_MESSAGE_ID, _handleNativeAndCallData(address(token), router, ONE, hex"11")));
 
@@ -67,7 +68,7 @@ contract ForeignOmnibridgeTest is OmnibridgeCommonTest {
     }
 
     function test_wethRouter_otherRecipientKeepsLenientCallback() public {
-        _mediatorWithRouter(address(new RevertingTokenReceiver()));
+        _mediatorWith(address(new RevertingTokenReceiver()), address(new RevertingTokenReceiver()));
         address other = address(new RevertingTokenReceiver());
 
         assertTrue(_exec(EXAMPLE_MESSAGE_ID, _handleNativeAndCallData(address(token), other, ONE, hex"11")));
@@ -80,11 +81,61 @@ contract ForeignOmnibridgeTest is OmnibridgeCommonTest {
         // The old hard-coded mainnet router address gets no special treatment when no router is configured.
         address oldRouter = 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a;
         vm.etch(oldRouter, type(RevertingTokenReceiver).runtimeCode);
-        _mediatorWithRouter(address(0));
+        _mediatorWith(address(0), address(0));
 
         assertTrue(_exec(EXAMPLE_MESSAGE_ID, _handleNativeAndCallData(address(token), oldRouter, ONE, hex"11")));
 
         assertEq(token.balanceOf(oldRouter), ONE);
+        assertEq(_countEvents(address(mediator), RECEIVER_CALLBACK_FAILED_SIG), 1);
+    }
+
+    // =====================================================================
+    // L1Unwrapper (constructor immutable)
+    // =====================================================================
+
+    function test_l1Unwrapper_isConstructorArgument() public {
+        assertEq(_foreign().L1_UNWRAPPER(), address(0));
+
+        address unwrapper = makeAddr("unwrapper");
+        assertEq(new ForeignOmnibridge(SUFFIX, address(0), unwrapper).L1_UNWRAPPER(), unwrapper);
+    }
+
+    function test_l1Unwrapper_failedCallbackRevertsMessage() public {
+        address unwrapper = address(new RevertingTokenReceiver());
+        _mediatorWith(address(0), unwrapper);
+
+        assertTrue(!_exec(EXAMPLE_MESSAGE_ID, _handleNativeAndCallData(address(token), unwrapper, ONE, hex"11")));
+
+        assertEq(token.balanceOf(unwrapper), 0);
+        assertEq(mediator.mediatorBalance(address(token)), TWO);
+        assertEq(mediator.totalExecutedPerDay(address(token), currentDay), 0);
+    }
+
+    function test_l1Unwrapper_strictAlongsideWethRouter() public {
+        // Both receivers configured: each gets the strict callback.
+        address router = address(new RevertingTokenReceiver());
+        address unwrapper = address(new RevertingTokenReceiver());
+        _mediatorWith(router, unwrapper);
+
+        assertTrue(!_exec(EXAMPLE_MESSAGE_ID, _handleNativeAndCallData(address(token), router, ONE, hex"11")));
+        bytes32 secondId = bytes32(uint256(EXAMPLE_MESSAGE_ID) + 1);
+        assertTrue(!_exec(secondId, _handleNativeAndCallData(address(token), unwrapper, ONE, hex"11")));
+
+        assertEq(mediator.mediatorBalance(address(token)), TWO);
+        assertEq(_countEvents(address(mediator), RECEIVER_CALLBACK_FAILED_SIG), 0);
+    }
+
+    function test_l1Unwrapper_zeroDisablesStrictCallback() public {
+        // The mainnet L1Unwrapper address gets no special treatment when no unwrapper is configured.
+        address mainnetUnwrapper = 0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd;
+        vm.etch(mainnetUnwrapper, type(RevertingTokenReceiver).runtimeCode);
+        _mediatorWith(address(0), address(0));
+
+        assertTrue(
+            _exec(EXAMPLE_MESSAGE_ID, _handleNativeAndCallData(address(token), mainnetUnwrapper, ONE, hex"11"))
+        );
+
+        assertEq(token.balanceOf(mainnetUnwrapper), ONE);
         assertEq(_countEvents(address(mediator), RECEIVER_CALLBACK_FAILED_SIG), 1);
     }
 
