@@ -3,6 +3,13 @@ pragma abicoder v2;
 
 import "./base/E2EBase.sol";
 
+// Gas cap setter of the Home AMB (BasicAMB in gnosischain/tokenbridge-contracts).
+interface IHomeAMBMaxGas {
+    function owner() external view returns (address);
+
+    function setMaxGasPerTx(uint256 _maxGasPerTx) external;
+}
+
 /**
  * @dev Upgrades the production Omnibridge proxies to the implementation in this repo, the same way
  * script/UpgradeOmnibridge.s.sol does (new implementation, upgradeTo), switches to a new CREATE2 TokenFactory,
@@ -53,13 +60,17 @@ contract UpgradeE2ETest is E2EBase {
         assertEq(address(mediator.tokenFactory()), address(newFactory));
     }
 
-    // Step 3 of the upgrade procedure: Gnosis -> Ethereum deploy messages need more than the default 600k.
+    // Gnosis -> Ethereum deploy messages need more than the default 600k. These are the deploy limits of step 3 of the
+    // upgrade procedure in docs/GLAMSTERDAM_UPGRADE.md, with the Home AMB cap raised first; the other gas parameters
+    // are not needed here.
     function _raiseDeployGasLimits() internal {
         vm.selectFork(homeFork);
+        vm.prank(IHomeAMBMaxGas(HOME_AMB).owner());
+        IHomeAMBMaxGas(HOME_AMB).setMaxGasPerTx(5000000);
         SelectorTokenGasLimitManager manager = SelectorTokenGasLimitManager(address(homeMediator.gasLimitManager()));
         vm.startPrank(manager.owner());
-        manager.setRequestGasLimit(bytes4(0x2ae87cdd), 850000); // deployAndHandleBridgedTokens
-        manager.setRequestGasLimit(bytes4(0xd522cfd7), 850000); // deployAndHandleBridgedTokensAndCall
+        manager.setRequestGasLimit(bytes4(0x2ae87cdd), 4800000); // deployAndHandleBridgedTokens
+        manager.setRequestGasLimit(bytes4(0xd522cfd7), 4800000); // deployAndHandleBridgedTokensAndCall
         vm.stopPrank();
     }
 

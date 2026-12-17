@@ -67,7 +67,7 @@ contract ForeignOmnibridgeTest is OmnibridgeCommonTest {
         assertEq(mediator.totalExecutedPerDay(address(token), currentDay), 0);
     }
 
-    function test_wethRouter_otherRecipientKeepsLenientCallback() public {
+    function test_wethRouter_otherRecipientKeepsBestEffortCallback() public {
         _mediatorWith(address(new RevertingTokenReceiver()), address(new RevertingTokenReceiver()));
         address other = address(new RevertingTokenReceiver());
 

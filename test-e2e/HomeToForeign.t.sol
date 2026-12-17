@@ -36,7 +36,7 @@ contract HomeToForeignE2ETest is E2EBase {
 
         // Ethereum: token deployed and minted to the user
         assertTrue(_hasCode(address(bridged)));
-        assertEq(bridged.name(), "E2E Token on Mainnet");
+        assertEq(bridged.name(), "E2E Token from xDai");
         assertEq(bridged.symbol(), "E2E");
         assertEq(uint256(bridged.decimals()), 18);
         assertEq(bridged.balanceOf(user), VALUE);

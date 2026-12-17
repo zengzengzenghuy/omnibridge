@@ -71,8 +71,8 @@ abstract contract E2EBase is TestHelpers {
     bytes32 internal constant USER_REQUEST_FOR_AFFIRMATION = keccak256("UserRequestForAffirmation(bytes32,bytes)");
     bytes32 internal constant USER_REQUEST_FOR_SIGNATURE = keccak256("UserRequestForSignature(bytes32,bytes)");
 
-    string internal constant HOME_SUFFIX = " on xDai";
-    string internal constant FOREIGN_SUFFIX = " on Mainnet";
+    string internal constant HOME_SUFFIX = " from Mainnet"; // as the live HomeOmnibridge implementation
+    string internal constant FOREIGN_SUFFIX = " from xDai"; // as the live ForeignOmnibridge implementation
 
     // Limits for newly deployed mediators: [dailyLimit, maxPerTx, minPerTx] and [executionDailyLimit, executionMaxPerTx]
     uint256 internal constant DAILY_LIMIT = 1000 ether;

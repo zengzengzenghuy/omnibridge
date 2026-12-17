@@ -42,6 +42,15 @@ interface IERC20Balance {
     function balanceOf(address _account) external view returns (uint256);
 }
 
+// Tornado Nova's L1Unwrapper on Ethereum (verified source on Etherscan).
+interface IL1Unwrapper {
+    function owner() external view returns (address);
+
+    function l1FeeReceiver() external view returns (address);
+
+    function setL1FeeReceiver(address payable _receiver) external;
+}
+
 // Recipients used to exercise BasicOmnibridge._receiverCallback: a failed callback is tolerated
 // (ReceiverCallbackFailed is emitted) except for the WETH router, where ForeignOmnibridge requires it.
 
@@ -427,6 +436,191 @@ contract BasicOmnibridgeReceiverCallbackTest is Test {
 
         assertEq(IERC20Balance(WETH).balanceOf(OMNIBRIDGE), bridgeWethBefore - WETH_AMOUNT, "bridge released WETH");
         _assertDelivered(receiver);
+    }
+
+    // L1Unwrapper
+    //
+    // The L1Unwrapper unwraps the WETH, pays value - l1Fee to the recipient and l1Fee to tx.origin (while
+    // l1FeeReceiver is unset), both with send (2,300 gas) and a Sacrifice contract when the send fails.
+    // A claimer whose code rejects the send stands in for an EIP-7702 claimer whose delegate rejects the
+    // stipend: the e2e profile runs cancun, which has no EIP-7702, and the L1Unwrapper only sees a failed send.
+    //
+    // Gas use here follows cancun, not Glamsterdam. Under cancun the gas tests below also pass without the
+    // L1Unwrapper check (checked at 1k-gas steps on both routes): the callback never runs out of gas while the
+    // mediator can still finish, so there is no strand to catch. They guard the fixed behaviour on every route;
+    // the strand band itself only appears under Glamsterdam's state-creation costs (docs/GLAMSTERDAM_UPGRADE.md).
+    // The bad-payload test is the one that fails without the check: the callback reverts for a reason other
+    // than gas, so the best-effort path would leave the WETH in the L1Unwrapper.
+
+    uint256 constant L1_FEE = 0.01 ether;
+
+    struct UnwrapCase {
+        string name;
+        address claimer;
+        address recipient;
+    }
+
+    struct UnwrapBalances {
+        uint256 bridgeWeth;
+        uint256 unwrapperWeth;
+        uint256 recipientEth;
+        uint256 claimerEth;
+    }
+
+    /// @dev A router-style 20-byte payload fails the L1Unwrapper's `_data.length == 64` check. The message
+    ///      fails and is refundable instead of leaving the WETH in the L1Unwrapper (the best-effort path would).
+    function test_postFix_l1Unwrapper_rejectsBadPayload_failsAndIsRefundable() public {
+        _upgradeToFixedImplementation();
+        _assertFailsAndIsRefundable(L1_UNWRAPPER, abi.encodePacked(recipient));
+    }
+
+    /// @dev Header gas 1M through plain executeSignatures: every case is paid in full.
+    function test_postFix_l1Unwrapper_executeSignatures_paysEveryCase() public {
+        _upgradeToFixedImplementation();
+        _feeToTxOrigin();
+        UnwrapCase[4] memory cases = _unwrapCases();
+        for (uint256 i = 0; i < cases.length; i++) {
+            bytes32 messageId = bytes32(uint256(MOCK_MESSAGE_ID) + 100 + i);
+            bytes memory message = _createClaimMessage(messageId, L1_UNWRAPPER, _unwrapPayload(cases[i]), 1000000);
+            bytes memory signatures = _signMessage(message);
+            uint256 snapshotId = vm.snapshot(); // one claim at a time, so the mediator's daily limit never binds
+            UnwrapBalances memory before = _unwrapBalances(cases[i]);
+
+            vm.prank(cases[i].claimer, cases[i].claimer);
+            IForeignAMB(AMB).executeSignatures(message, signatures);
+
+            assertTrue(IForeignAMB(AMB).messageCallStatus(messageId), cases[i].name);
+            _assertPaidOrNothingMoved(cases[i], before, messageId, true);
+            vm.revertTo(snapshotId);
+        }
+    }
+
+    /// @dev A header gas limit too small for the callback: the message is recorded as failed and refundable,
+    ///      and nothing is left in the L1Unwrapper. Before the fix the same claim settled with the WETH stranded.
+    function test_postFix_l1Unwrapper_executeSignatures_starvedHeaderIsRecoverable() public {
+        _upgradeToFixedImplementation();
+        _feeToTxOrigin();
+        UnwrapCase memory c = _unwrapCases()[3]; // rejecting claimer and contract recipient: two Sacrifices
+        bytes32 messageId = bytes32(uint256(MOCK_MESSAGE_ID) + 110);
+        bytes memory message = _createClaimMessage(messageId, L1_UNWRAPPER, _unwrapPayload(c), GRIEF_GAS);
+        bytes memory signatures = _signMessage(message);
+        UnwrapBalances memory before = _unwrapBalances(c);
+
+        vm.prank(c.claimer, c.claimer);
+        IForeignAMB(AMB).executeSignatures(message, signatures);
+
+        assertTrue(IForeignAMB(AMB).relayedMessages(messageId), "message should be marked relayed");
+        assertFalse(IForeignAMB(AMB).messageCallStatus(messageId), "call status should be failure");
+        _assertPaidOrNothingMoved(c, before, messageId, true);
+        IFailedMessagesProcessor(OMNIBRIDGE).requestFailedMessageFix(messageId);
+    }
+
+    /// @dev Every _gas from 60,000 to 700,000 through safeExecuteSignaturesWithGasLimit: each claim either
+    ///      reverts with nothing moved or pays in full. At least one value in the sweep must pay.
+    function test_postFix_l1Unwrapper_safeExecuteWithGasLimit_neverStrands() public {
+        _upgradeToFixedImplementation();
+        _feeToTxOrigin();
+        UnwrapCase[4] memory cases = _unwrapCases();
+        for (uint256 i = 0; i < cases.length; i++) {
+            bytes32 messageId = bytes32(uint256(MOCK_MESSAGE_ID) + 120 + i);
+            bytes memory message = _createClaimMessage(messageId, L1_UNWRAPPER, _unwrapPayload(cases[i]), 1000000);
+            bytes memory signatures = _signMessage(message);
+            bool paid;
+            for (uint32 gas = 60000; gas <= 700000; gas += 10000) {
+                bytes memory callData = abi.encodeWithSelector(
+                    IForeignAMB.safeExecuteSignaturesWithGasLimit.selector, message, signatures, gas
+                );
+                paid = _claimOnceAndCheck(cases[i], messageId, callData, gasleft()) || paid;
+            }
+            assertTrue(paid, cases[i].name);
+        }
+    }
+
+    /// @dev Every transaction gas budget from 150,000 to 1,200,000 through safeExecuteSignaturesWithAutoGasLimit:
+    ///      each claim either reverts with nothing moved or pays in full. At least one budget must pay.
+    function test_postFix_l1Unwrapper_safeExecuteWithAutoGasLimit_neverStrands() public {
+        _upgradeToFixedImplementation();
+        _feeToTxOrigin();
+        UnwrapCase[4] memory cases = _unwrapCases();
+        for (uint256 i = 0; i < cases.length; i++) {
+            bytes32 messageId = bytes32(uint256(MOCK_MESSAGE_ID) + 130 + i);
+            bytes memory message = _createClaimMessage(messageId, L1_UNWRAPPER, _unwrapPayload(cases[i]), 1000000);
+            bytes memory callData = abi.encodeWithSelector(
+                IForeignAMB.safeExecuteSignaturesWithAutoGasLimit.selector, message, _signMessage(message)
+            );
+            bool paid;
+            for (uint256 txGas = 150000; txGas <= 1200000; txGas += 25000) {
+                paid = _claimOnceAndCheck(cases[i], messageId, callData, txGas) || paid;
+            }
+            assertTrue(paid, cases[i].name);
+        }
+    }
+
+    /// @dev Sends one claim with `_gas` as the call's gas budget, checks the outcome, then rolls the fork back.
+    ///      Returns whether the claim paid.
+    function _claimOnceAndCheck(UnwrapCase memory _c, bytes32 _messageId, bytes memory _callData, uint256 _gas)
+        internal
+        returns (bool ok)
+    {
+        uint256 snapshotId = vm.snapshot();
+        UnwrapBalances memory before = _unwrapBalances(_c);
+        vm.prank(_c.claimer, _c.claimer);
+        (ok, ) = AMB.call{gas: _gas}(_callData);
+        _assertPaidOrNothingMoved(_c, before, _messageId, ok);
+        vm.revertTo(snapshotId);
+    }
+
+    /// @dev A claim either paid in full (recipient gets value - fee, tx.origin gets the fee) or moved nothing.
+    ///      Either way no WETH may stay in the L1Unwrapper.
+    function _assertPaidOrNothingMoved(
+        UnwrapCase memory _c,
+        UnwrapBalances memory _before,
+        bytes32 _messageId,
+        bool _txOk
+    ) internal {
+        UnwrapBalances memory a = _unwrapBalances(_c);
+        assertEq(a.unwrapperWeth, _before.unwrapperWeth, "WETH stranded in the L1Unwrapper");
+        if (_txOk && IForeignAMB(AMB).messageCallStatus(_messageId)) {
+            assertEq(a.bridgeWeth, _before.bridgeWeth - WETH_AMOUNT, "bridge should release the WETH");
+            assertEq(a.recipientEth, _before.recipientEth + WETH_AMOUNT - L1_FEE, "recipient not paid");
+            assertEq(a.claimerEth, _before.claimerEth + L1_FEE, "fee not paid to tx.origin");
+        } else {
+            assertEq(a.bridgeWeth, _before.bridgeWeth, "WETH left the bridge on a failed claim");
+            assertEq(a.recipientEth, _before.recipientEth, "recipient paid on a failed claim");
+        }
+    }
+
+    /// @dev EOA or rejecting claimer, crossed with a fresh EOA or a rejecting contract recipient.
+    function _unwrapCases() internal returns (UnwrapCase[4] memory c) {
+        address eoaClaimer = makeAddr("eoaClaimer");
+        address rejectingClaimer = makeAddr("rejectingClaimer");
+        vm.etch(rejectingClaimer, type(NoCallbackReceiver).runtimeCode);
+        address eoaRecipient = makeAddr("unwrapRecipient");
+        address contractRecipient = address(new NoCallbackReceiver());
+        c[0] = UnwrapCase("EOA claimer, EOA recipient", eoaClaimer, eoaRecipient);
+        c[1] = UnwrapCase("rejecting claimer, EOA recipient", rejectingClaimer, eoaRecipient);
+        c[2] = UnwrapCase("EOA claimer, contract recipient", eoaClaimer, contractRecipient);
+        c[3] = UnwrapCase("rejecting claimer, contract recipient", rejectingClaimer, contractRecipient);
+    }
+
+    function _unwrapPayload(UnwrapCase memory _c) internal pure returns (bytes memory) {
+        return abi.encode(_c.recipient, L1_FEE);
+    }
+
+    function _unwrapBalances(UnwrapCase memory _c) internal view returns (UnwrapBalances memory b) {
+        b.bridgeWeth = IERC20Balance(WETH).balanceOf(OMNIBRIDGE);
+        b.unwrapperWeth = IERC20Balance(WETH).balanceOf(L1_UNWRAPPER);
+        b.recipientEth = _c.recipient.balance;
+        b.claimerEth = _c.claimer.balance;
+    }
+
+    /// @dev Makes the L1Unwrapper pay its fee to tx.origin, the route that needs the second Sacrifice.
+    function _feeToTxOrigin() internal {
+        IL1Unwrapper unwrapper = IL1Unwrapper(L1_UNWRAPPER);
+        if (unwrapper.l1FeeReceiver() != address(0)) {
+            vm.prank(unwrapper.owner());
+            unwrapper.setL1FeeReceiver(payable(address(0)));
+        }
     }
 
     /// @dev Relays a WETH claim to `_to` with plain executeSignatures and a 1,000,000 header gas limit.

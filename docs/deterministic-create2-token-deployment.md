@@ -17,11 +17,11 @@ Not changed:
 
 # How
 
-| Contract          | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TokenProxy`      | No constructor arguments. Constructor stores the factory as an immutable. New `initialize(...)`, callable once and only by that factory, sets the image, name, symbol, decimals, owner, bridge and `DOMAIN_SEPARATOR`.                                                                                                                                                                                                                                                                                                                                       |
+| Contract          | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TokenProxy`      | No constructor arguments. Constructor stores the factory as an immutable. New `initialize(...)`, callable once and only by that factory, sets the image, name, symbol, decimals, owner, bridge and `DOMAIN_SEPARATOR`.                                                                                                                                                                                                                                                                                                                                             |
 | `TokenFactory`    | `deploy(name, symbol, decimals, chainId, token)` calls `_deployTokenProxy(token)`, which runs the `create2` opcode in inline assembly on `type(TokenProxy).creationCode` with the token as salt, and reverts (bubbling up the reason) if `create2` returns 0, e.g. the address is already taken. Then it calls `initialize`. Only the single `deployer` can deploy (set once by the owner with `setDeployer`, never changed afterwards), so only the Omnibridge mediator bound to the factory can take a predicted address. New `predictTokenProxyAddress(token)`. |
-| `BasicOmnibridge` | Passes the source token to `deploy`. New view `bridgedTokenAddressOrPredicted(nativeToken)`. Inherited by `HomeOmnibridge` and `ForeignOmnibridge`.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `BasicOmnibridge` | Passes the source token to `deploy`. New view `bridgedTokenAddressOrPredicted(nativeToken)`. Inherited by `HomeOmnibridge` and `ForeignOmnibridge`.                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 Access control:
 
@@ -33,7 +33,7 @@ Rollout per chain:
 1. Deploy the new `TokenFactory` through EIP-7997, configure it (token image, `setDeployer(mediator)`), and hand
    ownership to the bridge owner.
 1. Upgrade the mediator to the new implementation and point it to the new factory (see
-   [Bridge upgrade procedure](#bridge-upgrade-procedure)).
+   [Upgrade procedure in GLAMSTERDAM_UPGRADE.md](GLAMSTERDAM_UPGRADE.md#upgrade-procedure)).
 
 # For Developer
 
@@ -95,42 +95,25 @@ sequenceDiagram
     M->>T: mint(recipient, value)
 ```
 
-Gas: the first transfer of a new token costs more (measured ~689k), because initialization
-code now sits in the TokenProxy runtime (1,394 B vs 328 B). This is above the current 600k default for Gnosis ->
-Ethereum messages.
+Gas: the first transfer of a new token costs more (~751k for `deployAndHandleBridgedTokens` before Glamsterdam),
+because initialization code now sits in the TokenProxy runtime (1,394 B vs 328 B). This is above the current 600k
+default for Gnosis -> Ethereum messages. Under Glamsterdam it needs 4.34M–4.58M. See
+[Gas limit update rationale](#gas-limit-update-rationale).
 
 # Bridge upgrade procedure
 
-Do this on each chain (Ethereum: ForeignOmnibridge `0x88ad09518695c6c3712AC10a214bE5109a655671`; Gnosis:
-HomeOmnibridge `0xf6A78083ca3e2a662D6dd1703c939c8aCE2e268d`).
-
-| #   | Who                                                                              | Call                                                                                                                                  | Notes                                                                                                                                                                                                                                                                                                         |
-| --- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Any deployer                                                                     | `DeployTokenFactory.s.sol` (EIP-7997 deploy, `setTokenImage(image)`, `setDeployer(mediator)`, `transferOwnership(bridgeOwner)`)       | Reuse the existing token image (`PermittableToken`) of the chain. Same deployer + `TOKEN_FACTORY_SALT` gives the same factory address on both chains.                                                                                                                                                         |
-| 2   | Any deployer                                                                     | Deploy the new `HomeOmnibridge(suffix)` (Gnosis) / `ForeignOmnibridge(suffix, wethRouter)` (Ethereum, router `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`) implementation                              | Use the same name suffix as the live implementation (check the name of an existing bridged token). `UpgradeOmnibridge.s.sol` does this and sends or prints the whole step 4 batch (`setDeployer` if needed, `upgradeTo`, `setTokenFactory`) plus the rollback batch.                                                  |
-| 3   | Gas limit manager owner (Gnosis, `0x68A3674028a785A8BCE19bA81B9ab7c9942BA3ED`)   | `setRequestGasLimit(0x2ae87cdd, 850000)` and `setRequestGasLimit(0xd522cfd7, 850000)`                                                 | Selectors of `deployAndHandleBridgedTokens` and `deployAndHandleBridgedTokensAndCall`. Do this before upgrading the Ethereum side: the new deploy path needs ~751k, above the current 600k. Ethereum -> Gnosis messages already get 2,000,000. See [Gas limit update rationale](#gas-limit-update-rationale). |
-| 4   | Proxy upgradeability owner **and** bridge owner, in **one Safe MultiSend batch** | `proxy.upgradeTo(version() + 1, newImplementation)` then `mediator.setTokenFactory(newFactory)`                                       | Order matters: the old implementation calls `deploy` with 4 arguments and would fail against the new factory. `setTokenFactory` is `onlyOwner`, so it cannot go through `upgradeToAndCall`.                                                                                                                   |
-
-Step 3 and 4 is going to be in a batch Safe transaction during bridge upgrade.
-
-Check after the upgrade:
-
-- `mediator.tokenFactory() == newFactory`
-- Foreign: `mediator.WETH_OMNIBRIDGE_ROUTER() == 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`
-- `mediator.getBridgeInterfacesVersion() == (4, 0, 0)`, `factory.getModuleInterfacesVersion() == (2, 0, 0)`
-- `factory.deployer() == mediator`, `factory.owner() == bridgeOwner`, `factory.tokenImage() == image`
-- `mediator.bridgedTokenAddressOrPredicted(t)` returns the stored address for a bridged token and
-  `factory.predictTokenProxyAddress(t)` for a new one.
-- Bridge a test token that was never bridged and check it lands at the predicted address.
-
-Messages already sent before the upgrade carry their old gas limit. A Gnosis -> Ethereum `deployAndHandleBridgedTokens`
-message sent with 600k fails on the new Ethereum code and must be refunded with `requestFailedMessageFix`. To avoid this, upgrading txs should be executed in parallel.
+See [Upgrade procedure in GLAMSTERDAM_UPGRADE.md](GLAMSTERDAM_UPGRADE.md#upgrade-procedure).
 
 # Gas limit update rationale
 
 Gnosis -> Ethereum messages get their gas limit from the Gnosis gas limit manager
-(`0x68A3674028a785A8BCE19bA81B9ab7c9942BA3ED`), which currently gives `deployAndHandleBridgedTokens` 600,000.
-The CREATE2 deploy path needs more than that on Ethereum, so step 3 raises it to 850,000.
+(`0x68A3674028a785A8BCE19bA81B9ab7c9942BA3ED`), which gives `deployAndHandleBridgedTokens` 600,000 until the upgrade.
+The CREATE2 deploy path needs more than that on Ethereum, so the upgrade raises it. The new values are in
+[GLAMSTERDAM_UPGRADE.md](GLAMSTERDAM_UPGRADE.md#gas-limits-raised-with-the-upgrade), which also covers the Glamsterdam repricing.
+
+The figures below date from commit `9b5c526` (2026-11-10) and were measured under pre-Glamsterdam rules (`cancun`, the
+EVM of the `e2e` profile). They show the cost of CREATE2 alone; Glamsterdam figures are in
+[AGENT.md](../AGENT.md#glamsterdam-gas-measurements-reference-only).
 
 Measured gas for the first bridge of a new token (`test_firstBridge_deploysToken` in `test-e2e/`), on forks of
 Ethereum (block 26383762) and Gnosis Chain (block 49205495), with `forge test --isolate` so each AMB call is metered as
@@ -151,21 +134,20 @@ from the constructor into the TokenProxy runtime, which grows from 328 to 1,394 
 
 Production problem: the AMB calls the mediator with the gas limit carried in the message.
 
-| Direction                                 | Message gas limit (production)            | Needed before | Needed after | Result after upgrade |
-| ----------------------------------------- | ----------------------------------------- | ------------: | -----------: | -------------------- |
-| Gnosis -> Ethereum (`executeSignatures`)  | 600,000 (Gnosis gas limit manager)        |       534,526 |      750,595 | Out of gas           |
-| Ethereum -> Gnosis (`executeAffirmation`) | 2,000,000 (`requestGasLimit` on Ethereum) |       537,186 |      753,255 | OK                   |
+| Direction                                 | Message gas limit (today)                 | Needed before | Needed after | Result after the mediator upgrade, with today's limit     |
+| ----------------------------------------- | ----------------------------------------- | ------------: | -----------: | --------------------------------------------------------- |
+| Gnosis -> Ethereum (`executeSignatures`)  | 600,000 (Gnosis gas limit manager)        |       534,526 |      750,595 | Out of gas                                                |
+| Ethereum -> Gnosis (`executeAffirmation`) | 2,000,000 (`requestGasLimit` on Ethereum) |       537,186 |      753,255 | OK before Glamsterdam; out of gas after it (needs ~4.58M) |
 
-Re-running the Gnosis -> Ethereum test with the production gas limit manager passes before the upgrade and fails
-after it with `OutOfGas` inside `TokenFactory.deploy`. The message is marked failed and the user has to get the tokens
+`test_procedure_withoutGasLimits_gnosisToEthereumDeployFails` (`test-e2e/UpgradeProcedure.t.sol`) upgrades the
+production mediators without raising the limits: the Gnosis -> Ethereum deploy message keeps 600,000 and fails on
+Ethereum (out of gas inside `TokenFactory.deploy`). The message is marked failed and the user has to get the tokens
 back with `requestFailedMessageFix`.
 
-Why 850,000:
-
-- Covers the measured 750,595 with ~100k (~13%) headroom for longer names/symbols and chain state differences.
-- Stays below the AMB `maxGasPerTx` on both sides (Gnosis 2,000,000, Ethereum 4,000,000).
-- `deployAndHandleBridgedTokensAndCall` was not measured separately. It also calls the receiver, so the headroom has
-  to cover that callback.
+The 850,000 limit proposed earlier for the deploy selectors is replaced. Under Glamsterdam a CREATE2 deploy needs
+about 4.34M (Gnosis -> Ethereum) and 4.58M (Ethereum -> Gnosis), so neither 850,000 nor the current Ethereum -> Gnosis 2,000,000 is
+enough. The new limits, the `maxGasPerTx` raises they depend on, and their margins are in
+[GLAMSTERDAM_UPGRADE.md](GLAMSTERDAM_UPGRADE.md#gas-limits-raised-with-the-upgrade).
 
 # Glossary
 

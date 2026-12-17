@@ -6,7 +6,10 @@ change through governance, so re-check them before relying on them for anything 
 
 **This branch is ahead of production.** It adds CREATE2 bridged-token deployment
 (`docs/deterministic-create2-token-deployment.md`) and the WETH router / L1Unwrapper callback fix (`docs/GLAMSTERDAM_UPGRADE.md`).
-Neither is deployed: the production implementations still contain the older 63/64 gas check fix.
+Neither is deployed. The proxies still run the implementations installed on 2021-10-15 (Ethereum
+`0x8eB3b7D8498a6716904577b2579e1c313d48E347`, Gnosis `0x2dbdCC6CAd1a5a11FD6337244407bC06162aAf92`), which ignore a
+failed callback. An older fix with a 63/64 gas check is deployed (`0x00e7097e…`, `0x992685a4…`, the addresses
+`verify.sh` checks) but was never activated.
 
 ## Repo layout
 
@@ -16,10 +19,10 @@ Neither is deployed: the production implementations still contain the older 63/6
 | `precompiled/` | `ERC677BridgeToken.json`, `PermittableToken.json`: solc 0.4.24 artifacts. `PermittableToken` is the token image every bridged token proxies to. Deploy them from the `bytecode` field (see `test-foundry/utils/TestHelpers.sol`). |
 | `test/` | Truffle JS tests (`yarn test`, needs Docker). Kept alongside Foundry. |
 | `test-foundry/` | Foundry unit tests. `omnibridge/` is a port of `test/omnibridge/common.test.js`; `factory/TokenFactory.t.sol` covers CREATE2 prediction, deploy and access control. |
-| `test-e2e/` | Foundry fork tests against Ethereum + Gnosis Chain with the production AMBs. Profile `e2e`. `*To*.t.sol` bridge through a fresh mediator pair; `Upgrade.t.sol` upgrades the production proxies; `UpgradeProcedure.t.sol` runs the CREATE2 upgrade procedure (steps 1-4 of the doc) end to end; `BasicOmnibridgeReceiverCallback.t.sol` covers the WETH router callback fix (no `createFork`: run it with `--fork-url <eth rpc>`). |
+| `test-e2e/` | Foundry fork tests against Ethereum + Gnosis Chain with the production AMBs. Profile `e2e`. `*To*.t.sol` bridge through a fresh mediator pair; `Upgrade.t.sol` upgrades the production proxies; `UpgradeProcedure.t.sol` runs the upgrade procedure of `docs/GLAMSTERDAM_UPGRADE.md` (factories, implementations, then one Safe batch per chain with the upgrade and the gas parameters) end to end; `BasicOmnibridgeReceiverCallback.t.sol` covers the WETH router and L1Unwrapper callback fix (no `createFork`: run it with `--fork-url <eth rpc>`). |
 | `script/` | Foundry deploy/upgrade scripts: `DeployOmnibridge.s.sol` (mirrors `deploy/deploy.js`), `DeployTokenFactory.s.sol` (CREATE2 factory through EIP-7997), `UpgradeOmnibridge.s.sol` (new implementation + `upgradeTo`, optional `NEW_TOKEN_FACTORY`). Shared helpers in `base/OmnibridgeScript.sol`. |
 | `foundry-scripts/` | Minimal per-side scripts used for the production WETH router fix: `Deploy{Home,Foreign}Omnibridge.s.sol` deploy an implementation only, `Upgrade{Home,Foreign}Omnibridge.s.sol` print/simulate `upgradeTo` from the owner Safe. |
-| `docs/` | `deterministic-create2-token-deployment.md` (CREATE2 design, upgrade procedure, gas limit rationale), `GLAMSTERDAM_UPGRADE.md` (Glamsterdam upgrade: CREATE2 deployment, WETH router / L1Unwrapper fix, gas limits, procedure, bytecode verification), audit PDF. |
+| `docs/` | `deterministic-create2-token-deployment.md` (CREATE2 design, gas limit rationale; its upgrade procedure moved to `GLAMSTERDAM_UPGRADE.md`), `GLAMSTERDAM_UPGRADE.md` (Glamsterdam upgrade: CREATE2 deployment, WETH router / L1Unwrapper fix, gas limits, procedure, bytecode verification), audit PDF. |
 | `verify.sh` | Rebuilds `HomeOmnibridge`/`ForeignOmnibridge` with a pinned toolchain and compares them to the deployed implementations (patches the `SUFFIX`/`SUFFIX_SIZE` immutables first). Reads `ETH_RPC_URL`/`GNOSIS_RPC_URL`. |
 | `deploy/` | Original JS deployment (`deploy/.env.example` lists every variable; the Foundry script reads the same ones). |
 | `ci/` | `tenderly-vnets.sh` (create/delete Tenderly VNets), `mediators-changed.sh` (decides if the upgrade test runs). |
@@ -101,7 +104,7 @@ fork URL and every test would run forked.
   `mediatorBalance` and `TokensBridged` stay on the gross amount (`docs/GLAMSTERDAM_UPGRADE.md`).
 - `ForeignOmnibridge` overrides it: when the recipient is the WETH router or the L1Unwrapper, a failed callback
   reverts the whole message (`"callback failed"`), recoverable with `requestFailedMessageFix`. This replaces the
-  deployed 63/64 gas check, which stops working after Glamsterdam.
+  63/64 gas check fix, which was deployed but never activated and can be bypassed even before Glamsterdam.
 - Both are constructor arguments, `ForeignOmnibridge(suffix, wethOmnibridgeRouter, l1Unwrapper)`, stored as the
   immutables `WETH_OMNIBRIDGE_ROUTER` and `L1_UNWRAPPER` (public getters). Mainnet: router
   `0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a`, L1Unwrapper `0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd`.
@@ -160,6 +163,16 @@ Home = Gnosis Chain (chain id 100), Foreign = Ethereum (chain id 1).
 
 Both Omnibridges point at each other (`mediatorContractOnOtherSide`).
 
+### `DeployTokenFactory.s.sol` inputs (reference only)
+
+`TOKEN_IMAGE` is the chain's existing `PermittableToken` image, `tokenImage()` of the current token factory
+(read 2026-12-17).
+
+| Chain | `MEDIATOR` | `TOKEN_IMAGE` | `FACTORY_OWNER` |
+| --- | --- | --- | --- |
+| Gnosis | HomeOmnibridge | `0x199084efbd7fe14d217BBF22FDC6E2eD7266dDD4` | Gnosis Safe |
+| Ethereum | ForeignOmnibridge | `0x7c24d0061b484B267F286aa2DCe891220Db254b3` | Ethereum Safe |
+
 ### Validators (same 7 on both AMBs)
 
 `0x59D3C2829900Ae20D02Ca547082b09FD27380eA6`, `0x5524b7a3e2Dc024f4C9c2Ecd7FE003ee316ac624`,
@@ -171,6 +184,110 @@ Both Omnibridges point at each other (`mediatorContractOnOtherSide`).
 
 Both AMBs: `HASHI_IS_ENABLED() == true`, `HASHI_IS_MANDATORY() == false`. Messages execute on validator
 signatures alone; Hashi approval is not required.
+
+## Glamsterdam gas measurements (reference only)
+
+Detail behind "What happens if the gas limits are not raised" in `docs/GLAMSTERDAM_UPGRADE.md`. Source: the
+Glamsterdam review of the Gnosis bridges (findings as of 2026-12-15). Fork tests against the deployed contracts and
+the PR #6 mediators, forge 1.8.5, under `osaka` (today's rules) and `amsterdam` (Glamsterdam). The deploy figures for
+`d60ee9f` and the claim-route results were replayed on a live Glamsterdam node (Sepolia, `eth_simulateV1` with the
+full pre-state): 4,907 simulations, 0 mismatches. Everything else is forge only. Assumes Ethereum and Gnosis activate
+the same Glamsterdam parameters, and no transaction above 2^24 gas (EIP-8037 moves the excess into a state-gas
+reservoir, not measured for these messages).
+
+### Minimum header gas for a new-token deploy (`deployAndHandleBridgedTokens`)
+
+| Direction | Osaka, live mediator | Amsterdam, live mediator | Amsterdam, CREATE2 (`d60ee9f`) | Limit today | Limit after upgrade | Margin |
+| --- | --- | --- | --- | --- | --- | --- |
+| Ethereum -> Gnosis | 607,201 | 2,921,898 | 4,581,496 | 2,000,000 | 5,000,000 | 418,504 |
+| Gnosis -> Ethereum | 548,724 | 2,681,901 | 4,341,745 | 600,000 | 4,800,000 | 458,255 |
+
+Glamsterdam makes a deploy 4.8-4.9x more expensive (new accounts, code deposit and new storage are repriced). The
+CREATE2 deploy costs more again because `TokenProxy` initialization moved into runtime code.
+`deployAndHandleBridgedTokensAndCall` was not measured separately (same deploy plus the receiver callback).
+
+### Minimum mediator gas for a WETH-to-ETH claim (`handleNativeTokensAndCall`, Gnosis -> Ethereum)
+
+| Receiver | Osaka | Amsterdam | Limit today | Limit after upgrade | Margin |
+| --- | --- | --- | --- | --- | --- |
+| WETH router, EOA recipient | 131,213 | 311,873 | 600,000 | 1,000,000 | 688,127 |
+| WETH router, contract recipient | 143,968 | 329,789 | 600,000 | 1,000,000 | 670,211 |
+| L1Unwrapper, EIP-7702 claimer (worst case measured) | not measured | 635,666 | 600,000 | 1,000,000 | 364,334 |
+
+Why the L1Unwrapper costs more: when a message carries a fee, it pays the fee to `tx.origin` (the claimer) unless
+its owner set `l1FeeReceiver`. It pays recipient and fee with `send` (2,300 gas stipend). If the claimer is an
+EIP-7702 account whose delegate rejects that, it forces the ETH through by creating a `Sacrifice` contract, about
+210k under Glamsterdam. A contract recipient that rejects the send adds a second `Sacrifice`.
+
+Ordinary transfers need 2.2-2.9x more gas and still fit today's limits, e.g. on the live mediator
+`handleBridgedTokens` of WETH to Gnosis needs 301,417 (limit 2,000,000) and `handleNativeTokens` of WETH to Ethereum
+needs 190,556 (limit 600,000).
+
+### If a parameter is left unchanged (full detail)
+
+- **Home AMB `maxGasPerTx` (2M):** the gas limit manager rejects any limit above it (`validGasLimit`), so the
+  4.8M deploy limits cannot be set.
+- **`deployAndHandleBridgedTokens` / `...AndCall` (600k):** Gnosis -> Ethereum deploys fail as soon as the new
+  mediator is live, even before the fork (the CREATE2 deploy needs ~751k under today's rules). Through
+  `executeSignatures` the message is recorded as failed. `safeExecuteSignaturesWithAutoGasLimit` with enough
+  transaction gas can still deliver it (verified on the live mediator), but anyone can call `executeSignatures`
+  first with the public signatures to force the failure. Every later transfer of the token sends another deploy
+  message, because the mediator switches to plain transfers only after tokens come back from Ethereum
+  (`ackDeploy`), which cannot happen while the bridged token does not exist. Refund on Gnosis with
+  `requestFailedMessageFix`.
+- **`handleNativeTokensAndCall` (600k):** WETH router claims fit, and a starved router callback fails the claim
+  instead of stranding the WETH. An L1Unwrapper claim by an EIP-7702 claimer needs 635,666: on this branch, through
+  `executeSignatures` at 600k it is recorded as failed (the failed L1Unwrapper callback reverts the mediator call);
+  through the other two routes it reverts or pays. The `requestFailedMessageFix` refund goes to the address that
+  sent the WETH into the bridge on Gnosis (`HomeOmnibridge.sol:155`), not the end user; for Tornado Nova
+  withdrawals that is the TornadoPool contract. Without the L1Unwrapper check (live mediator, or PR #6 before the
+  check), the claim is recorded as delivered and the WETH stays in the L1Unwrapper.
+- **Foreign AMB `maxGasPerTx` (4M):** ForeignOmnibridge rejects a `requestGasLimit` above it, so the limit tops out
+  at 4M, below the 4.58M an Ethereum -> Gnosis deploy needs.
+- **ForeignOmnibridge `requestGasLimit` (2M):** enough today. After the fork every first bridge of an Ethereum token
+  to Gnosis fails: validators execute with exactly the header gas and nobody can add more. Every later transfer is
+  again a deploy message and fails the same way. Refund on Ethereum with `requestFailedMessageFix`.
+
+### Claim routes where the claimer picks the gas
+
+`safeExecuteSignaturesWithGasLimit` and `safeExecuteSignaturesWithAutoGasLimit`. L1Unwrapper results at the 1M
+limit over four cases (EOA claimer, EIP-7702 claimer whose delegate rejects the stipend, contract recipient, both):
+
+| Setup (1M limit) | `executeSignatures` | Auto gas or chosen `_gas` |
+| --- | --- | --- |
+| PR #6 without the L1Unwrapper check, live Foreign AMB | paid | **Stranded** for a 7702 claimer, a contract recipient, or both; never for an EOA claimer. 7702 claimer: `_gas` 483,205-638,083, or auto gas when the AMB call gets 1,021,295-1,186,244 |
+| PR #6 without the L1Unwrapper check, with a Foreign AMB code change | paid | 0 stranded. `_gas` below 1,000,000 reverts; auto gas reverts unless the mediator can get its 1M |
+| This branch (router and L1Unwrapper checks), live Foreign AMB (what ships) | paid | 0 stranded: the claim reverts or pays |
+
+- WETH router claims: 0 stranded on every route in all three setups.
+- The last row was measured on the review's build of PR #6 `d60ee9f` with an equivalent L1Unwrapper check, not on
+  this exact build.
+- The Foreign AMB code does not change, so other callback receivers and AMB apps on Ethereum still get whatever gas
+  the claimer chooses on those routes, as today.
+- Seven verified L1Unwrapper contracts on Ethereum point at the Foreign mediator; only the configured one gets the
+  required callback, the others get the best-effort callback. Only `0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd`
+  received messages in the last year. The next most used, `0xd537fc296844aDB41359038E7DC6C2E940A3feBa`, has 24
+  messages, none in the last year; its 11 unexecuted ones cannot be claimed with the signatures on record. A new
+  required-callback receiver needs a new implementation.
+
+### Messages signed with the old limits
+
+A Gnosis -> Ethereum message keeps the header gas it was signed with, so one signed with 600,000 stays under-gassed
+after the fork. On-chain scan: 248 AndCall messages to Ethereum not yet executed (230 to the WETH router, 11 to the
+second L1Unwrapper copy, 3 to the L1Unwrapper, 4 to others). None can be claimed with the signatures on record (4
+signatures required, at most 1 of each message's 4 signers is still a validator). The exposure is messages signed
+shortly before the new limits apply.
+
+### Outside the mediators
+
+- **Validator oracle `EXTRA_GAS_ABSOLUTE` 250,000 -> 500,000.** Fixed margin the oracle adds when sizing
+  `executeAffirmation` on Gnosis. A validator sizes its affirmation from an estimate taken when it saw the message;
+  if that was before the third affirmation landed, the final affirmation needs up to ~118k more under Glamsterdam,
+  because executing the message first writes three storage slots that are empty between messages. 7-day replay:
+  ~50% of final affirmations reverted, ~12% of messages would stay at 3 of 4 affirmations until resent by hand. No
+  funds lost.
+- **Information requests.** The Home AMB gives every `confirmInformation` callback `maxGasPerTx`; with the 5M cap
+  each needs ~5.5M transaction gas, which fits a 17M Gnosis block. The oracle already sizes it from `maxGasPerTx`.
 
 ## Relaying AMB messages in tests (no oracle)
 

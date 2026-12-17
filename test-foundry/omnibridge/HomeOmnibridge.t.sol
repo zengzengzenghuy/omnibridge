@@ -138,21 +138,21 @@ contract HomeOmnibridgeTest is OmnibridgeCommonTest {
 
         vm.expectRevert();
         vm.prank(user);
-        gasManager.setCommonRequestGasLimits(_u7(100, 200, 50, 100, 50, 100, 99));
+        gasManager.setCommonRequestGasLimits(_uint(100, 200, 50, 100, 50, 100, 99));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setCommonRequestGasLimits(_u7(200, 100, 50, 100, 50, 100, 99));
+        gasManager.setCommonRequestGasLimits(_uint(200, 100, 50, 100, 50, 100, 99));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setCommonRequestGasLimits(_u7(100, 200, 100, 50, 50, 100, 99));
+        gasManager.setCommonRequestGasLimits(_uint(100, 200, 100, 50, 50, 100, 99));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setCommonRequestGasLimits(_u7(100, 200, 50, 100, 100, 50, 99));
+        gasManager.setCommonRequestGasLimits(_uint(100, 200, 50, 100, 100, 50, 99));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setCommonRequestGasLimits(_u7(10, 20, 50, 100, 50, 100, 99));
+        gasManager.setCommonRequestGasLimits(_uint(10, 20, 50, 100, 50, 100, 99));
         vm.prank(owner);
-        gasManager.setCommonRequestGasLimits(_u7(100, 200, 50, 100, 50, 100, 99));
+        gasManager.setCommonRequestGasLimits(_uint(100, 200, 50, 100, 50, 100, 99));
 
         assertEq(gasManager.requestGasLimit(DEPLOY_AND_HANDLE_BRIDGED_TOKENS), 100);
         assertEq(gasManager.requestGasLimit(DEPLOY_AND_HANDLE_BRIDGED_TOKENS_AND_CALL), 200);
@@ -168,12 +168,12 @@ contract HomeOmnibridgeTest is OmnibridgeCommonTest {
 
         vm.expectRevert();
         vm.prank(user);
-        gasManager.setBridgedTokenRequestGasLimits(otherSideToken1, _u2(100, 200));
+        gasManager.setBridgedTokenRequestGasLimits(otherSideToken1, _uint(100, 200));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setBridgedTokenRequestGasLimits(otherSideToken1, _u2(200, 100));
+        gasManager.setBridgedTokenRequestGasLimits(otherSideToken1, _uint(200, 100));
         vm.prank(owner);
-        gasManager.setBridgedTokenRequestGasLimits(otherSideToken1, _u2(100, 200));
+        gasManager.setBridgedTokenRequestGasLimits(otherSideToken1, _uint(100, 200));
 
         assertEq(gasManager.requestGasLimit(HANDLE_NATIVE_TOKENS, otherSideToken1), 100);
         assertEq(gasManager.requestGasLimit(HANDLE_NATIVE_TOKENS_AND_CALL, otherSideToken1), 200);
@@ -184,18 +184,18 @@ contract HomeOmnibridgeTest is OmnibridgeCommonTest {
 
         vm.expectRevert();
         vm.prank(user);
-        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _u4(100, 200, 50, 100));
+        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _uint(100, 200, 50, 100));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _u4(200, 100, 50, 100));
+        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _uint(200, 100, 50, 100));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _u4(100, 200, 100, 50));
+        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _uint(100, 200, 100, 50));
         vm.expectRevert();
         vm.prank(owner);
-        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _u4(10, 20, 50, 100));
+        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _uint(10, 20, 50, 100));
         vm.prank(owner);
-        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _u4(100, 200, 50, 100));
+        gasManager.setNativeTokenRequestGasLimits(otherSideToken1, _uint(100, 200, 50, 100));
 
         assertEq(gasManager.requestGasLimit(DEPLOY_AND_HANDLE_BRIDGED_TOKENS, otherSideToken1), 100);
         assertEq(gasManager.requestGasLimit(DEPLOY_AND_HANDLE_BRIDGED_TOKENS_AND_CALL, otherSideToken1), 200);
@@ -203,13 +203,13 @@ contract HomeOmnibridgeTest is OmnibridgeCommonTest {
         assertEq(gasManager.requestGasLimit(HANDLE_BRIDGED_TOKENS_AND_CALL, otherSideToken1), 100);
     }
 
-    function _u2(uint256 a, uint256 b) internal pure returns (uint256[] memory r) {
+    function _uint(uint256 a, uint256 b) internal pure returns (uint256[] memory r) {
         r = new uint256[](2);
         r[0] = a;
         r[1] = b;
     }
 
-    function _u4(uint256 a, uint256 b, uint256 c, uint256 d) internal pure returns (uint256[] memory r) {
+    function _uint(uint256 a, uint256 b, uint256 c, uint256 d) internal pure returns (uint256[] memory r) {
         r = new uint256[](4);
         r[0] = a;
         r[1] = b;
@@ -217,7 +217,7 @@ contract HomeOmnibridgeTest is OmnibridgeCommonTest {
         r[3] = d;
     }
 
-    function _u7(
+    function _uint(
         uint256 a,
         uint256 b,
         uint256 c,

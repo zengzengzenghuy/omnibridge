@@ -3,10 +3,22 @@ pragma abicoder v2;
 
 import "./base/E2EBase.sol";
 
+// AMB owner setter for the gas cap (BasicAMB in gnosischain/tokenbridge-contracts).
+interface IAMBGasCap {
+    function owner() external view returns (address);
+
+    function maxGasPerTx() external view returns (uint256);
+
+    function setMaxGasPerTx(uint256 _maxGasPerTx) external;
+}
+
 /**
- * @dev Runs the "Bridge upgrade procedure" of docs/deterministic-create2-token-deployment.md (steps 1 to 4) against
- * the production Omnibridge pair on Ethereum and Gnosis Chain, runs the post-upgrade checks, then bridges a new token
- * from each side and checks it lands at the predicted CREATE2 address.
+ * @dev Runs the upgrade procedure of docs/GLAMSTERDAM_UPGRADE.md against the production Omnibridge pair on Ethereum
+ * and Gnosis Chain: the token factories (step 1), the implementations (step 2), then one Safe batch per chain that
+ * upgrades the mediator and raises the gas parameters (step 3). Then runs the post-upgrade checks and bridges a new
+ * token from each side, checking it lands at the predicted CREATE2 address and that each message carries the new
+ * header gas limit.
+ * The forks run under `cancun` rules, so this checks the procedure and the limits, not the Glamsterdam gas figures.
  */
 contract UpgradeProcedureE2ETest is E2EBase {
     // EIP-7997 deterministic deployment factory, same address on both chains.
@@ -15,12 +27,16 @@ contract UpgradeProcedureE2ETest is E2EBase {
 
     // Tokens already bridged before the upgrade, used to check the stored address still wins after it.
     address internal constant WETH_ETHEREUM = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2; // native on Ethereum
-    address internal constant GNOSIS_NATIVE_TOKEN = 0x4d378f18b00E469187F2a5348e4e7eb2f4d08c0C; // native on Gnosis
+    address internal constant WXDAI_GNOSIS = 0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d; // WXDAI, native on Gnosis
 
-    // Step 3: gas limit for deployAndHandleBridgedTokens(AndCall) messages from Gnosis to Ethereum.
+    // Step 3: the gas parameters of docs/GLAMSTERDAM_UPGRADE.md, "Gas limits raised with the upgrade".
+    uint256 internal constant MAX_GAS_PER_TX = 5000000; // Home AMB and Foreign AMB caps
     bytes4 internal constant DEPLOY_AND_HANDLE = 0x2ae87cdd;
     bytes4 internal constant DEPLOY_AND_HANDLE_AND_CALL = 0xd522cfd7;
-    uint256 internal constant DEPLOY_GAS_LIMIT = 850000;
+    uint256 internal constant DEPLOY_GAS_LIMIT = 4800000; // Gnosis -> Ethereum deploy messages
+    bytes4 internal constant HANDLE_NATIVE_AND_CALL = 0x867f7a4d;
+    uint256 internal constant UNWRAP_GAS_LIMIT = 1000000; // Gnosis -> Ethereum WETH-to-ETH unwraps
+    uint256 internal constant NEW_FOREIGN_REQUEST_GAS_LIMIT = 5000000; // every Ethereum -> Gnosis message
 
     uint256 internal constant SUPPLY = 1000 ether;
     uint256 internal constant VALUE = 1 ether;
@@ -74,49 +90,73 @@ contract UpgradeProcedureE2ETest is E2EBase {
         return _isHome ? address(new HomeOmnibridge(HOME_SUFFIX)) : address(new ForeignOmnibridge(FOREIGN_SUFFIX, WETH_OMNIBRIDGE_ROUTER, L1_UNWRAPPER));
     }
 
-    // Step 3: raise the Gnosis gas limits for deploy messages to Ethereum.
-    function _step3_raiseGasLimits() internal {
-        vm.selectFork(homeFork);
-        SelectorTokenGasLimitManager manager = SelectorTokenGasLimitManager(address(homeMediator.gasLimitManager()));
-        vm.startPrank(manager.owner());
-        manager.setRequestGasLimit(DEPLOY_AND_HANDLE, DEPLOY_GAS_LIMIT);
-        manager.setRequestGasLimit(DEPLOY_AND_HANDLE_AND_CALL, DEPLOY_GAS_LIMIT);
-        vm.stopPrank();
-        assertEq(manager.requestGasLimit(DEPLOY_AND_HANDLE), DEPLOY_GAS_LIMIT);
-        assertEq(manager.requestGasLimit(DEPLOY_AND_HANDLE_AND_CALL), DEPLOY_GAS_LIMIT);
-    }
-
-    // Step 4: upgradeTo by the upgradeability owner, then setTokenFactory by the bridge owner (one Safe batch).
-    function _step4_upgradeAndSetFactory(
+    /**
+     * @dev Step 3: one Safe batch per chain, executed by the bridge owner: upgradeTo, setTokenFactory, then the gas
+     * parameters (each AMB cap before the limits below it). Every call runs as the same account, so the batch fails
+     * if any target has another owner. `_withGasLimits` = false leaves the gas parameter calls out.
+     */
+    function _step3_safeBatch(
         uint256 _fork,
         BasicOmnibridge _mediator,
         address _implementation,
-        TokenFactory _factory
+        TokenFactory _factory,
+        bool _withGasLimits
     ) internal {
         vm.selectFork(_fork);
         EternalStorageProxy proxy = EternalStorageProxy(payable(address(_mediator)));
+        address safe = _mediator.owner();
         uint256 newVersion = proxy.version() + 1;
 
-        vm.prank(proxy.upgradeabilityOwner());
+        vm.startPrank(safe);
         proxy.upgradeTo(newVersion, _implementation);
-        vm.prank(_mediator.owner());
         _mediator.setTokenFactory(address(_factory));
+        if (_withGasLimits) {
+            if (address(_mediator) == HOME_OMNIBRIDGE) {
+                _homeGasLimitCalls();
+            } else {
+                _foreignGasLimitCalls();
+            }
+        }
+        vm.stopPrank();
 
         assertEq(proxy.implementation(), _implementation);
         assertEq(proxy.version(), newVersion);
+        assertEq(address(_mediator.tokenFactory()), address(_factory));
     }
 
-    function _runProcedure(bool _withStep3) internal {
+    // Gnosis part of the step 3 batch: Home AMB cap, then the gas limit manager's selector limits.
+    function _homeGasLimitCalls() internal {
+        IAMBGasCap(HOME_AMB).setMaxGasPerTx(MAX_GAS_PER_TX);
+        SelectorTokenGasLimitManager manager = SelectorTokenGasLimitManager(address(homeMediator.gasLimitManager()));
+        manager.setRequestGasLimit(DEPLOY_AND_HANDLE, DEPLOY_GAS_LIMIT);
+        manager.setRequestGasLimit(DEPLOY_AND_HANDLE_AND_CALL, DEPLOY_GAS_LIMIT);
+        manager.setRequestGasLimit(HANDLE_NATIVE_AND_CALL, UNWRAP_GAS_LIMIT);
+
+        assertEq(IAMBGasCap(HOME_AMB).maxGasPerTx(), MAX_GAS_PER_TX);
+        assertEq(manager.requestGasLimit(DEPLOY_AND_HANDLE), DEPLOY_GAS_LIMIT);
+        assertEq(manager.requestGasLimit(DEPLOY_AND_HANDLE_AND_CALL), DEPLOY_GAS_LIMIT);
+        assertEq(manager.requestGasLimit(HANDLE_NATIVE_AND_CALL), UNWRAP_GAS_LIMIT);
+    }
+
+    // Ethereum part of the step 3 batch: Foreign AMB cap, then the mediator's request gas limit.
+    function _foreignGasLimitCalls() internal {
+        IAMBGasCap(FOREIGN_AMB).setMaxGasPerTx(MAX_GAS_PER_TX);
+        foreignMediator.setRequestGasLimit(NEW_FOREIGN_REQUEST_GAS_LIMIT);
+
+        assertEq(IAMBGasCap(FOREIGN_AMB).maxGasPerTx(), MAX_GAS_PER_TX);
+        assertEq(foreignMediator.requestGasLimit(), NEW_FOREIGN_REQUEST_GAS_LIMIT);
+    }
+
+    function _runProcedure(bool _withGasLimits) internal {
         foreignFactory = _step1_deployTokenFactory(foreignFork, foreignMediator);
         homeFactory = _step1_deployTokenFactory(homeFork, homeMediator);
 
         address foreignImpl = _step2_deployImplementation(foreignFork, false);
         address homeImpl = _step2_deployImplementation(homeFork, true);
 
-        if (_withStep3) _step3_raiseGasLimits();
-
-        _step4_upgradeAndSetFactory(foreignFork, foreignMediator, foreignImpl, foreignFactory);
-        _step4_upgradeAndSetFactory(homeFork, homeMediator, homeImpl, homeFactory);
+        // Gnosis batch first, so Gnosis -> Ethereum deploy messages carry the new limit before Ethereum is upgraded.
+        _step3_safeBatch(homeFork, homeMediator, homeImpl, homeFactory, _withGasLimits);
+        _step3_safeBatch(foreignFork, foreignMediator, foreignImpl, foreignFactory, _withGasLimits);
 
         _clearMessages();
     }
@@ -160,6 +200,17 @@ contract UpgradeProcedureE2ETest is E2EBase {
         }
     }
 
+    // Like _relayToHome, also returning the gas limit the message carries.
+    function _relayToHomeWithGas() internal returns (bool status, uint256 gasLimit) {
+        (bytes32 messageId, bytes memory message) = _takeMessage(FOREIGN_AMB, USER_REQUEST_FOR_AFFIRMATION);
+        gasLimit = _messageGasLimit(message);
+
+        vm.selectFork(homeFork);
+        vm.prank(validator);
+        IHomeAMB(HOME_AMB).executeAffirmation(message);
+        status = IHomeAMB(HOME_AMB).messageCallStatus(messageId);
+    }
+
     // Like _relayToForeign, also returning the gas limit the message carries.
     function _relayToForeignWithGas() internal returns (bool status, uint256 gasLimit) {
         (bytes32 messageId, bytes memory message) = _takeMessage(HOME_AMB, USER_REQUEST_FOR_SIGNATURE);
@@ -177,7 +228,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
 
     function test_procedure_upgradesBothSides() public {
         vm.selectFork(foreignFork);
-        address storedOnForeign = foreignMediator.bridgedTokenAddress(GNOSIS_NATIVE_TOKEN);
+        address storedOnForeign = foreignMediator.bridgedTokenAddress(WXDAI_GNOSIS);
         vm.selectFork(homeFork);
         address storedOnHome = homeMediator.bridgedTokenAddress(WETH_ETHEREUM);
         assertTrue(storedOnForeign != address(0) && storedOnHome != address(0), "expected already bridged tokens");
@@ -187,7 +238,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
         // Same deployer + salt give the same factory address on both chains.
         assertEq(address(foreignFactory), address(homeFactory));
 
-        _checkAfterUpgrade(foreignFork, foreignMediator, foreignFactory, GNOSIS_NATIVE_TOKEN, storedOnForeign);
+        _checkAfterUpgrade(foreignFork, foreignMediator, foreignFactory, WXDAI_GNOSIS, storedOnForeign);
         _checkAfterUpgrade(homeFork, homeMediator, homeFactory, WETH_ETHEREUM, storedOnHome);
     }
 
@@ -200,16 +251,17 @@ contract UpgradeProcedureE2ETest is E2EBase {
         address predicted = homeMediator.bridgedTokenAddressOrPredicted(address(token));
         assertTrue(!_hasCode(predicted));
 
-        // Ethereum -> Gnosis: first bridge deploys the token at the predicted address
+        // Ethereum -> Gnosis: first bridge deploys the token at the predicted address, with the step 3 gas limit
         vm.selectFork(foreignFork);
         _relayTokens(foreignMediator, address(token), user, VALUE);
-        (, bool status) = _relayToHome();
+        (bool status, uint256 gasLimit) = _relayToHomeWithGas();
+        assertEq(gasLimit, NEW_FOREIGN_REQUEST_GAS_LIMIT);
         assertTrue(status, "message failed on Gnosis");
 
         ERC20 bridged = ERC20(homeMediator.bridgedTokenAddress(address(token)));
         assertEq(address(bridged), predicted);
         assertEq(homeFactory.predictTokenProxyAddress(address(token)), predicted);
-        assertEq(bridged.name(), "E2E Token on xDai");
+        assertEq(bridged.name(), "E2E Token from Mainnet");
         assertEq(bridged.symbol(), "E2E");
         assertEq(uint256(bridged.decimals()), 18);
         assertEq(homeMediator.nativeTokenAddress(address(bridged)), address(token));
@@ -248,7 +300,7 @@ contract UpgradeProcedureE2ETest is E2EBase {
         ERC20 bridged = ERC20(foreignMediator.bridgedTokenAddress(address(token)));
         assertEq(address(bridged), predicted);
         assertEq(foreignFactory.predictTokenProxyAddress(address(token)), predicted);
-        assertEq(bridged.name(), "E2E Token on Mainnet");
+        assertEq(bridged.name(), "E2E Token from xDai");
         assertEq(bridged.symbol(), "E2E");
         assertEq(uint256(bridged.decimals()), 18);
         assertEq(foreignMediator.nativeTokenAddress(address(bridged)), address(token));
@@ -264,8 +316,9 @@ contract UpgradeProcedureE2ETest is E2EBase {
         assertEq(token.balanceOf(user), SUPPLY - VALUE + returned);
     }
 
-    // Without step 3, Gnosis -> Ethereum deploy messages keep the old limit and run out of gas on Ethereum.
-    function test_procedure_withoutStep3_gnosisToEthereumDeployFails() public {
+    // Without the gas parameter calls in the step 3 batch, Gnosis -> Ethereum deploy messages keep the old 600,000
+    // limit: the CREATE2 deploy needs more even under today's rules, so the message fails on Ethereum.
+    function test_procedure_withoutGasLimits_gnosisToEthereumDeployFails() public {
         _runProcedure(false);
 
         vm.selectFork(homeFork);

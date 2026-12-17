@@ -135,11 +135,11 @@ contract TokenFactoryTest is TestHelpers {
     }
 
     function test_deploy_revertsBeforeDeployerSet() public {
-        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+        TokenFactory freshFactory = new TokenFactory(owner, tokenImage);
 
         vm.expectRevert(bytes("TokenFactory: Not a deployer"));
         vm.prank(deployer);
-        unbound.deploy("Bridged Token", "BT", 18, 100, sourceToken);
+        freshFactory.deploy("Bridged Token", "BT", 18, 100, sourceToken);
     }
 
     function test_deploy_revertsForSameSourceTokenTwice() public {
@@ -167,33 +167,33 @@ contract TokenFactoryTest is TestHelpers {
     }
 
     function test_setDeployer_revertsForNonOwner() public {
-        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+        TokenFactory freshFactory = new TokenFactory(owner, tokenImage);
 
         vm.expectRevert();
         vm.prank(stranger);
-        unbound.setDeployer(stranger);
-        assertEq(unbound.deployer(), address(0));
-        assertTrue(!unbound.isDeployer(stranger));
+        freshFactory.setDeployer(stranger);
+        assertEq(freshFactory.deployer(), address(0));
+        assertTrue(!freshFactory.isDeployer(stranger));
     }
 
     function test_setDeployer_sets() public {
-        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+        TokenFactory freshFactory = new TokenFactory(owner, tokenImage);
 
         vm.prank(owner);
-        unbound.setDeployer(deployer);
+        freshFactory.setDeployer(deployer);
 
-        assertEq(unbound.deployer(), deployer);
-        assertTrue(unbound.isDeployer(deployer));
-        assertTrue(!unbound.isDeployer(stranger));
-        assertTrue(!unbound.isDeployer(address(0)));
+        assertEq(freshFactory.deployer(), deployer);
+        assertTrue(freshFactory.isDeployer(deployer));
+        assertTrue(!freshFactory.isDeployer(stranger));
+        assertTrue(!freshFactory.isDeployer(address(0)));
     }
 
     function test_setDeployer_revertsForZeroAddress() public {
-        TokenFactory unbound = new TokenFactory(owner, tokenImage);
+        TokenFactory freshFactory = new TokenFactory(owner, tokenImage);
 
         vm.expectRevert(bytes("TokenFactory: zero deployer"));
         vm.prank(owner);
-        unbound.setDeployer(address(0));
+        freshFactory.setDeployer(address(0));
     }
 
     function test_setDeployer_revertsWhenAlreadySet() public {
