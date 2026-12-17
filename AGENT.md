@@ -1,15 +1,22 @@
 # Notes for agents and developers
 
 What you need to work on this repo without looking things up on-chain. On-chain values were read on
-**2026-11-06** (mediator implementations, versions, token factories and gas limits re-checked **2026-11-11**); they
-change through governance, so re-check them before relying on them for anything that ships.
+**2026-11-06** (gas limits re-checked **2026-11-11**; mediator implementations, versions and token factories
+**2026-12-17**); they change through governance, so re-check them before relying on them for anything that ships.
 
 **This branch is ahead of production.** It adds CREATE2 bridged-token deployment
 (`docs/deterministic-create2-token-deployment.md`) and the WETH router / L1Unwrapper callback fix (`docs/GLAMSTERDAM_UPGRADE.md`).
-Neither is deployed. The proxies still run the implementations installed on 2021-10-15 (Ethereum
+The contracts are **deployed but not active** (as of 2026-12-17): the owner Safes have not run the upgrade batches yet.
+
+| New contract | Ethereum | Gnosis |
+| --- | --- | --- |
+| Mediator implementation | `0xb2343e1d34250e0b241d8f84894f00147e258584` | `0x0bE3b7483F728791eb0C6b2370F63b1455b58937` |
+| `TokenFactory` (bound to the proxy, owned by the Safe) | `0x35b3d71119b8413a85DcB3680e22E7508dB89495` | same address |
+
+Until then the proxies still run the implementations installed on 2021-10-15 (Ethereum
 `0x8eB3b7D8498a6716904577b2579e1c313d48E347`, Gnosis `0x2dbdCC6CAd1a5a11FD6337244407bC06162aAf92`), which ignore a
-failed callback. An older fix with a 63/64 gas check is deployed (`0x00e7097e…`, `0x992685a4…`, the addresses
-`verify.sh` checks) but was never activated.
+failed callback, with the old token factories. An older fix with a 63/64 gas check is also deployed (`0x00e7097e…`,
+`0x992685a4…`) but was never activated; this upgrade replaces it.
 
 ## Repo layout
 
@@ -23,7 +30,7 @@ failed callback. An older fix with a 63/64 gas check is deployed (`0x00e7097e…
 | `script/` | Foundry deploy/upgrade scripts: `DeployOmnibridge.s.sol` (mirrors `deploy/deploy.js`), `DeployTokenFactory.s.sol` (CREATE2 factory through EIP-7997), `UpgradeOmnibridge.s.sol` (new implementation + `upgradeTo`, optional `NEW_TOKEN_FACTORY`). Shared helpers in `base/OmnibridgeScript.sol`. |
 | `foundry-scripts/` | Minimal per-side scripts used for the production WETH router fix: `Deploy{Home,Foreign}Omnibridge.s.sol` deploy an implementation only, `Upgrade{Home,Foreign}Omnibridge.s.sol` print/simulate `upgradeTo` from the owner Safe. |
 | `docs/` | `deterministic-create2-token-deployment.md` (CREATE2 design, gas limit rationale; its upgrade procedure moved to `GLAMSTERDAM_UPGRADE.md`), `GLAMSTERDAM_UPGRADE.md` (Glamsterdam upgrade: CREATE2 deployment, WETH router / L1Unwrapper fix, gas limits, procedure, bytecode verification), audit PDF. |
-| `verify.sh` | Rebuilds `HomeOmnibridge`/`ForeignOmnibridge` with a pinned toolchain and compares them to the deployed implementations (patches the `SUFFIX`/`SUFFIX_SIZE` immutables first). Reads `ETH_RPC_URL`/`GNOSIS_RPC_URL`. |
+| `verify.sh` | Rebuilds `HomeOmnibridge`, `ForeignOmnibridge` and `TokenFactory` with a pinned toolchain and pinned remappings, and compares them to the new contracts listed above (fills in the immutables first: `SUFFIX`, `SUFFIX_SIZE`, and on Ethereum `WETH_OMNIBRIDGE_ROUTER`, `L1_UNWRAPPER`). Builds into `.toolchain/`, not `out/`. Any edit to these contracts' sources, even a comment, makes it report `MISMATCH`. Reads `ETH_RPC_URL`/`GNOSIS_RPC_URL`. |
 | `deploy/` | Original JS deployment (`deploy/.env.example` lists every variable; the Foundry script reads the same ones). |
 | `ci/` | `tenderly-vnets.sh` (create/delete Tenderly VNets), `mediators-changed.sh` (decides if the upgrade test runs). |
 | `e2e-tests/` | Old docker-compose e2e (Ganache + oracle). Not used by CI any more. |
@@ -35,7 +42,11 @@ git submodule update --init --recursive   # forge-std (lib/forge-std, v1.7.6)
 yarn                                      # @openzeppelin/contracts 3.2.2-solc-0.7, read from node_modules
 forge build
 forge test -vvv                           # test-foundry/, no RPC needed
-FOREIGN_RPC_URL=<eth rpc> HOME_RPC_URL=<gnosis rpc> FOUNDRY_PROFILE=e2e forge test   # test-e2e/
+# test-e2e/, all files but one
+FOREIGN_RPC_URL=<eth rpc> HOME_RPC_URL=<gnosis rpc> FOUNDRY_PROFILE=e2e \
+  forge test --no-match-path test-e2e/BasicOmnibridgeReceiverCallback.t.sol
+# this file creates no fork itself, so without --fork-url it fails in setUp()
+FOUNDRY_PROFILE=e2e forge test --match-path test-e2e/BasicOmnibridgeReceiverCallback.t.sol --fork-url <eth rpc>
 ```
 
 Any archive RPC works for the e2e tests (public ones such as `https://ethereum-rpc.publicnode.com` and
@@ -78,7 +89,7 @@ fork URL and every test would run forked.
 - Precompiled ERC677 tokens: `transferAndCall` to a contract requires the receiver to implement
   `onTokenTransfer` and return true; plain `transfer` only calls back the token's own bridge contract.
 
-### CREATE2 token deployment (this branch, not deployed)
+### CREATE2 token deployment (this branch, deployed but not active)
 
 - `TokenFactory.deploy(name, symbol, decimals, chainId, token)` takes a 5th argument, the source-chain token, used
   as the CREATE2 salt (`bytes32(uint256(uint160(token)))`). The old implementation calls the 4-argument `deploy`, so
@@ -92,10 +103,11 @@ fork URL and every test would run forked.
   address if already bridged, else the prediction). Predictions change if `setTokenFactory` is called.
 - One factory per mediator is enforced by the set-once `deployer` (use a different `TOKEN_FACTORY_SALT` per mediator):
   two mediators sharing one would collide on the same source token.
-- Gas: the CREATE2 deploy path costs ~751k on Ethereum, above the 600k Gnosis -> Ethereum default. The upgrade
-  raises `requestGasLimit` for `0x2ae87cdd` and `0xd522cfd7` to 850,000 on the home gas limit manager first.
+- Gas: the CREATE2 deploy path costs ~751k on Ethereum, above the 600k Gnosis -> Ethereum default, and 4.34M under
+  Glamsterdam. The Gnosis upgrade batch raises `requestGasLimit` for `0x2ae87cdd` and `0xd522cfd7` to 4,800,000 on the
+  home gas limit manager, after raising the Home AMB `maxGasPerTx` to 5,000,000. Run it before the Ethereum batch.
 
-### Receiver callback (this branch, not deployed)
+### Receiver callback (this branch, deployed but not active)
 
 - `BasicOmnibridge._receiverCallback` no longer ignores a failed `onTokenBridged` call silently: tokens stay with
   the recipient and `ReceiverCallbackFailed(recipient, token, value, messageId)` is emitted.
@@ -114,7 +126,7 @@ fork URL and every test would run forked.
   equal to the proxy. `DeployOmnibridge.s.sol` / `deploy.js` read `FOREIGN_WETH_OMNIBRIDGE_ROUTER` and
   `FOREIGN_L1_UNWRAPPER`, defaulting to zero.
 
-### Interface versions (this branch, not deployed)
+### Interface versions (this branch, deployed but not active)
 
 - `getBridgeInterfacesVersion` 3.3.1 → **4.0.0**, `TokenFactory.getModuleInterfacesVersion` 1.0.0 → **2.0.0**,
   `TokenProxy.getTokenProxyInterfacesVersion` 1.0.0 → **2.0.0**. Tests assert the exact values

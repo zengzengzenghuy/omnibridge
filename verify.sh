@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
-# verify.sh — check that the locally built runtime bytecode of ForeignOmnibridge and
-# HomeOmnibridge matches the deployed implementations on-chain.
+# verify.sh — check that the locally built runtime bytecode of ForeignOmnibridge, HomeOmnibridge
+# and TokenFactory matches the contracts deployed on-chain.
 #
 # Runs from a freshly cloned repo with nothing installed: it pins node, yarn, foundry and
 # forge-std, installs any of them that are missing or at the wrong version into ./.toolchain,
 # then builds and compares.
 #
-# The build output can never match the on-chain code byte-for-byte as compiled:
-# BasicOmnibridge keeps the bridged-token name suffix in two immutables (SUFFIX,
-# SUFFIX_SIZE). solc emits 32 zero bytes at each use site and records the offsets in
+# The mediators can never match the on-chain code byte-for-byte as compiled: they keep the
+# bridged-token name suffix (SUFFIX, SUFFIX_SIZE) and, on Ethereum, the WETH router and the
+# L1Unwrapper in immutables. solc emits 32 zero bytes at each use site and records the offsets in
 # deployedBytecode.immutableReferences; the constructor patches the real values in at deploy
 # time. So we write the known values into those placeholder slots and then compare sha256 of
 # both runtime bytecodes.
@@ -131,9 +131,21 @@ ensure_node
 ensure_foundry
 ensure_deps
 
+# Remappings are part of the metadata hash at the end of the bytecode, and the ones forge detects in
+# node_modules vary between setups. Pin the exact list the deployed contracts were compiled with.
+export FOUNDRY_AUTO_DETECT_REMAPPINGS=false
+export FOUNDRY_REMAPPINGS="@openzeppelin/=node_modules/@openzeppelin/
+@solidity-parser/=node_modules/@solidity-parser/
+ds-test/=lib/forge-std/lib/ds-test/src/
+forge-std/=lib/forge-std/src/
+truffle/=node_modules/truffle/
+node_modules/prettier-plugin-solidity/:@solidity-parser/parser/=node_modules/prettier-plugin-solidity/node_modules/@solidity-parser/parser/"
+
+# Own output directory: always one full compilation, so AST ids agree across artifacts, and out/ is untouched.
+OUT="$TOOLCHAIN_DIR/verify-out"
 if [ "${1:-}" != "--no-build" ]; then
   echo "==> forge build"
-  forge build -q
+  forge build contracts -q --force --ast --out "$OUT" --cache-path "$TOOLCHAIN_DIR/verify-cache"
 fi
 
 # ---------------------------------------------------------------- comparison
@@ -148,6 +160,16 @@ bytes32_str() {
 # 32-byte left-padded hex of a decimal number
 bytes32_num() { printf '%064x' "$1"; }
 
+# 32-byte left-padded hex of an address
+bytes32_addr() { printf '%064s' "$(printf '%s' "${1#0x}" | tr 'A-F' 'a-f')" | tr ' ' 0; }
+
+# AST id of immutable $2 declared in contract $1 (ids change whenever the sources do)
+immutable_id() {
+  jq -er --arg n "$2" '[.ast | .. | objects
+    | select(.nodeType == "VariableDeclaration" and .mutability == "immutable" and .name == $n) | .id]
+    | if length == 1 then .[0] else error("immutable \($n) not found") end' "$OUT/$1.sol/$1.json"
+}
+
 # splice $3 (64 hex chars) into $1 at byte offset $2
 splice() {
   local code="$1" off=$(( $2 * 2 )) val="$3"
@@ -159,8 +181,10 @@ sha256_hex() { printf '0x%s' "$1" | $SHA256_CMD | cut -d' ' -f1; }
 
 fail=0
 
+# verify <label> <contract> <address> <rpc> [<declaring contract>:<immutable>=<64 hex chars>]...
 verify() {
-  local name="$1" artifact="$2" addr="$3" rpc="$4" suffix="$5"
+  local name="$1" artifact="$OUT/$2.sol/$2.json" addr="$3" rpc="$4"
+  shift 4
   echo
   echo "=== $name  ($addr)"
 
@@ -168,24 +192,26 @@ verify() {
   local_code="$(jq -r '.deployedBytecode.object' "$artifact" | tr 'A-F' 'a-f')"
   local_code="${local_code#0x}"
 
-  # SUFFIX_SIZE is AST id 2927, SUFFIX is 2929 (BasicOmnibridge.sol:43)
-  local off_size off_suffix
-  off_size="$(jq -r '.deployedBytecode.immutableReferences["2927"][0].start' "$artifact")"
-  off_suffix="$(jq -r '.deployedBytecode.immutableReferences["2929"][0].start' "$artifact")"
+  local total; total="$(jq '.deployedBytecode.immutableReferences // {} | length' "$artifact")"
+  if [ "$total" -ne "$#" ]; then
+    echo "  ! artifact has $total immutables, $# values given" >&2; fail=1; return
+  fi
 
-  # sanity: both slots must be 32 zero bytes in the local build
-  local zeros; zeros="$(printf '%064d' 0)"
-  for off in "$off_size" "$off_suffix"; do
-    if [ "${local_code:$((off * 2)):64}" != "$zeros" ]; then
-      echo "  ! immutable slot @${off} is not zero-filled in the local artifact" >&2
-      fail=1; return
-    fi
+  local zeros arg key val id offs off; zeros="$(printf '%064d' 0)"
+  for arg in "$@"; do
+    key="${arg%%=*}"; val="${arg#*=}"
+    id="$(immutable_id "${key%%:*}" "${key#*:}")"
+    offs="$(jq -er --arg id "$id" '.deployedBytecode.immutableReferences[$id][].start' "$artifact")"
+    # an immutable has one slot per use site
+    for off in $offs; do
+      if [ "${local_code:$((off * 2)):64}" != "$zeros" ]; then
+        echo "  ! immutable slot @${off} is not zero-filled in the local artifact" >&2
+        fail=1; return
+      fi
+      echo "  patching ${key#*:} @${off}  0x${val}"
+      local_code="$(splice "$local_code" "$off" "$val")"
+    done
   done
-
-  echo "  patching SUFFIX      @${off_suffix}  \"${suffix}\""
-  local_code="$(splice "$local_code" "$off_suffix" "$(bytes32_str "$suffix")")"
-  echo "  patching SUFFIX_SIZE @${off_size}  ${#suffix}"
-  local_code="$(splice "$local_code" "$off_size" "$(bytes32_num "${#suffix}")")"
 
   onchain="$(cast code "$addr" --rpc-url "$rpc" | tr 'A-F' 'a-f')"
   onchain="${onchain#0x}"
@@ -208,21 +234,24 @@ verify() {
   fi
 }
 
-verify "ForeignOmnibridge (Ethereum)" \
-  out/ForeignOmnibridge.sol/ForeignOmnibridge.json \
-  0x00e7097e9c1ce7121fc466ff31a7c742d5a26ea2 \
-  "$ETH_RPC_URL" \
-  " from xDai"
+verify "ForeignOmnibridge (Ethereum)" ForeignOmnibridge \
+  0xb2343e1d34250e0b241d8f84894f00147e258584 "$ETH_RPC_URL" \
+  "BasicOmnibridge:SUFFIX=$(bytes32_str " from xDai")" \
+  "BasicOmnibridge:SUFFIX_SIZE=$(bytes32_num 10)" \
+  "ForeignOmnibridge:WETH_OMNIBRIDGE_ROUTER=$(bytes32_addr 0xa6439Ca0FCbA1d0F80df0bE6A17220feD9c9038a)" \
+  "ForeignOmnibridge:L1_UNWRAPPER=$(bytes32_addr 0x3F615bA21Bc6Cc5D4a6D798c5950cc5c42937fbd)"
 
-verify "HomeOmnibridge (Gnosis)" \
-  out/HomeOmnibridge.sol/HomeOmnibridge.json \
-  0x992685a4117a5c217f3a0e33f735565ad132b12a \
-  "$GNOSIS_RPC_URL" \
-  " from Mainnet"
+verify "HomeOmnibridge (Gnosis)" HomeOmnibridge \
+  0x0bE3b7483F728791eb0C6b2370F63b1455b58937 "$GNOSIS_RPC_URL" \
+  "BasicOmnibridge:SUFFIX=$(bytes32_str " from Mainnet")" \
+  "BasicOmnibridge:SUFFIX_SIZE=$(bytes32_num 13)"
+
+verify "TokenFactory (Ethereum)" TokenFactory 0x35b3d71119b8413a85DcB3680e22E7508dB89495 "$ETH_RPC_URL"
+verify "TokenFactory (Gnosis)" TokenFactory 0x35b3d71119b8413a85DcB3680e22E7508dB89495 "$GNOSIS_RPC_URL"
 
 echo
 if [ "$fail" -eq 0 ]; then
-  echo "OK: both implementations match the local build."
+  echo "OK: all deployed contracts match the local build."
 else
   echo "FAILED"
 fi

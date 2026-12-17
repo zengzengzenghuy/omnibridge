@@ -260,70 +260,90 @@ The fork tests run under `cancun` rules (set in the `e2e` profile), not Glamster
 
 ## Verifying deployed implementations
 
-[`verify.sh`](../verify.sh) rebuilds `HomeOmnibridge` and `ForeignOmnibridge` from the working tree and compares them with the implementations deployed on Ethereum and Gnosis. The new implementations are not deployed yet: once they are, set their addresses in `verify.sh` and run it from this branch:
+| Chain    | Contract                         | Address                                                                                                                  |
+| -------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Ethereum | TokenFactory                     | [`0x35b3d71119b8413a85DcB3680e22E7508dB89495`](https://etherscan.io/address/0x35b3d71119b8413a85DcB3680e22E7508dB89495)  |
+| Ethereum | ForeignOmnibridge implementation | [`0xb2343e1D34250E0B241d8f84894F00147e258584`](https://etherscan.io/address/0xb2343e1D34250E0B241d8f84894F00147e258584)  |
+| Gnosis   | TokenFactory                     | [`0x35b3d71119b8413a85DcB3680e22E7508dB89495`](https://gnosisscan.io/address/0x35b3d71119b8413a85DcB3680e22E7508dB89495) |
+| Gnosis   | HomeOmnibridge implementation    | [`0x0bE3b7483F728791eb0C6b2370F63b1455b58937`](https://gnosisscan.io/address/0x0bE3b7483F728791eb0C6b2370F63b1455b58937) |
+
+[`verify.sh`](../verify.sh) rebuilds `HomeOmnibridge`, `ForeignOmnibridge` and `TokenFactory` from the working tree with a pinned toolchain and compares them with the contracts of this upgrade deployed on Ethereum and Gnosis. Run it from this branch:
 
 ```
 ./verify.sh
 ```
 
-Expect `MATCH` on both and exit code 0. Until then, `verify.sh` checks `0x00e7097e…` (Ethereum) and `0x992685a4…` (Gnosis): the 63/64 gas check implementations, which were deployed but never activated. The proxies still point to `0x8eB3b7D8…` and `0x2dbdCC6C…`. The output below is from that check; the offsets, sizes and hashes will differ for the new implementations:
+Expect `MATCH` on all four and exit code 0. The new implementations are deployed but not active until step 3: on 2026-12-17 the proxies still pointed to `0x8eB3b7D8…` (Ethereum) and `0x2dbdCC6C…` (Gnosis).
 
 ```
-=== ForeignOmnibridge (Ethereum)
-  patching SUFFIX      @19913  " from xDai"
-  patching SUFFIX_SIZE @20046  10
-  local  : 23586 bytes  sha256(hex) f78beadad268c5747f5f25bac6f3e99b7857c20037b0586d91486897e5890529
-  onchain: 23586 bytes  sha256(hex) f78beadad268c5747f5f25bac6f3e99b7857c20037b0586d91486897e5890529
+=== ForeignOmnibridge (Ethereum)  (0xb2343e1d34250e0b241d8f84894f00147e258584)
+  patching SUFFIX @19795  0x2066726f6d207844616900000000000000000000000000000000000000000000
+  patching SUFFIX_SIZE @19928  0x000000000000000000000000000000000000000000000000000000000000000a
+  patching WETH_OMNIBRIDGE_ROUTER @6974  0x000000000000000000000000a6439ca0fcba1d0f80df0be6a17220fed9c9038a
+  patching WETH_OMNIBRIDGE_ROUTER @15026  0x000000000000000000000000a6439ca0fcba1d0f80df0be6a17220fed9c9038a
+  patching L1_UNWRAPPER @10694  0x0000000000000000000000003f615ba21bc6cc5d4a6d798c5950cc5c42937fbd
+  patching L1_UNWRAPPER @15059  0x0000000000000000000000003f615ba21bc6cc5d4a6d798c5950cc5c42937fbd
+  local  : 24233 bytes  sha256(hex) cbc513b05decac7aab3e9d8245c507d3dbbb11c25d7738028eaa044d14229f7f
+  onchain: 24233 bytes  sha256(hex) cbc513b05decac7aab3e9d8245c507d3dbbb11c25d7738028eaa044d14229f7f
   MATCH
 
-=== HomeOmnibridge (Gnosis)
-  patching SUFFIX      @19722  " from Mainnet"
-  patching SUFFIX_SIZE @19855  13
-  local  : 24289 bytes  sha256(hex) 1a4fd4f2d1b16add488dcfaec3b86d829e80ec19de8fdea201f6730daeb66b90
-  onchain: 24289 bytes  sha256(hex) 1a4fd4f2d1b16add488dcfaec3b86d829e80ec19de8fdea201f6730daeb66b90
+=== HomeOmnibridge (Gnosis)  (0x0bE3b7483F728791eb0C6b2370F63b1455b58937)
+  patching SUFFIX @19624  0x2066726f6d204d61696e6e657400000000000000000000000000000000000000
+  patching SUFFIX_SIZE @19757  0x000000000000000000000000000000000000000000000000000000000000000d
+  local  : 24485 bytes  sha256(hex) f9be27b4a74287f16efb857024dfa2e16dace88db72b592b48c12983bd2f6aaa
+  onchain: 24485 bytes  sha256(hex) f9be27b4a74287f16efb857024dfa2e16dace88db72b592b48c12983bd2f6aaa
   MATCH
 
-OK: both implementations match the local build.
+=== TokenFactory (Ethereum)  (0x35b3d71119b8413a85DcB3680e22E7508dB89495)
+  local  : 3387 bytes  sha256(hex) e20d673ca9dce6ecd5a2cf3bd246da7c38092892879e39e56e7634c9399b462b
+  onchain: 3387 bytes  sha256(hex) e20d673ca9dce6ecd5a2cf3bd246da7c38092892879e39e56e7634c9399b462b
+  MATCH
+
+=== TokenFactory (Gnosis)  (0x35b3d71119b8413a85DcB3680e22E7508dB89495)
+  local  : 3387 bytes  sha256(hex) e20d673ca9dce6ecd5a2cf3bd246da7c38092892879e39e56e7634c9399b462b
+  onchain: 3387 bytes  sha256(hex) e20d673ca9dce6ecd5a2cf3bd246da7c38092892879e39e56e7634c9399b462b
+  MATCH
+
+OK: all deployed contracts match the local build.
 ```
 
 ### Why deployed bytecode differs from the local build
 
-The runtime bytecode on the explorer never matches `deployedBytecode.object` in `out/*.json` byte for byte, because `BasicOmnibridge` stores the bridged-token name suffix in two **immutables**:
+The runtime bytecode on the explorer does not match `deployedBytecode.object` in `out/*.json` byte for byte, for two reasons. `verify.sh` handles both.
+
+**1. Immutables (mediators only).** `BasicOmnibridge` stores the bridged-token name suffix in two immutables, and `ForeignOmnibridge` adds the two contracts whose callbacks must not fail:
 
 ```solidity
+// BasicOmnibridge
 uint256 private immutable SUFFIX_SIZE;
 bytes32 private immutable SUFFIX;
+
+// ForeignOmnibridge
+address public immutable WETH_OMNIBRIDGE_ROUTER;
+address public immutable L1_UNWRAPPER;
 ```
 
-Immutable values are not known at compile time. solc emits 32 zero bytes at each use site and records the offsets under `deployedBytecode.immutableReferences`; the constructor writes the real values, derived from its `_suffix` argument, into the runtime code at deployment. The local artifact is therefore a template, and the explorer shows the filled-in copy. Every differing byte falls inside those two slots:
+Immutable values are not known at compile time. solc emits 32 zero bytes at each use site and records the offsets under `deployedBytecode.immutableReferences`; the constructor writes the real values, taken from its arguments, into the runtime code at deployment. The local artifact is therefore a template, and the explorer shows the filled-in copy. `verify.sh` finds each immutable by name in the compiler AST, because the ids in `immutableReferences` change whenever the sources do, and writes the expected value into its slots.
 
-|                            | ForeignOmnibridge (Ethereum) | HomeOmnibridge (Gnosis)   |
-| -------------------------- | ---------------------------- | ------------------------- |
-| runtime size               | 23,586 bytes, equal          | 24,289 bytes, equal       |
-| differing bytes            | 11                           | 14                        |
-| all inside immutable slots | yes                          | yes                       |
-| `SUFFIX` slot              | `" from xDai"` @ 19913       | `" from Mainnet"` @ 19722 |
-| `SUFFIX_SIZE` slot         | `10` @ 20046                 | `13` @ 19855              |
-| trailing metadata hash     | identical                    | identical                 |
-
-Writing the two values into the artifact's placeholder slots reproduces the on-chain bytecode exactly, on both chains. The matching trailing CBOR metadata hash (the IPFS hash of the compiler metadata, which commits to the source files and settings) separately confirms both implementations were built from these sources with the settings in `foundry.toml`: solc 0.7.5, optimizer enabled, 200 runs, `istanbul`.
-
-This is the entire difference between the local `forge build` output and the bytecode on the explorer:
+**2. Remappings (all three contracts).** The bytecode ends with the IPFS hash of the compiler metadata, which commits to the source files and the compiler settings, including the import remappings. forge adds remappings it detects in `node_modules`, and the result varies between setups. The deployed contracts were compiled with one that a plain `forge build` of this repo does not always pick up:
 
 ```
-ForeignOmnibridge  @19913  SUFFIX
-  local build : 0x0000000000000000000000000000000000000000000000000000000000000000
-  explorer    : 0x2066726f6d207844616900000000000000000000000000000000000000000000   " from xDai"
-ForeignOmnibridge  @20046  SUFFIX_SIZE
-  local build : 0x0000000000000000000000000000000000000000000000000000000000000000
-  explorer    : 0x000000000000000000000000000000000000000000000000000000000000000a   10
-
-HomeOmnibridge     @19722  SUFFIX
-  local build : 0x0000000000000000000000000000000000000000000000000000000000000000
-  explorer    : 0x2066726f6d204d61696e6e657400000000000000000000000000000000000000   " from Mainnet"
-HomeOmnibridge     @19855  SUFFIX_SIZE
-  local build : 0x0000000000000000000000000000000000000000000000000000000000000000
-  explorer    : 0x000000000000000000000000000000000000000000000000000000000000000d   13
+node_modules/prettier-plugin-solidity/:@solidity-parser/parser/=node_modules/prettier-plugin-solidity/node_modules/@solidity-parser/parser/
 ```
 
-The new implementations from this upgrade use the same immutables, so the same patching applies to them once deployed. `ForeignOmnibridge` also has the `WETH_OMNIBRIDGE_ROUTER` and `L1_UNWRAPPER` immutables, which `verify.sh` does not patch yet.
+No contract imports through it, so it changes only the metadata hash, never the executable code. `verify.sh` turns the detection off and pins the full list. `TokenFactory` contains the hash twice: its own, and the one in the `TokenProxy` creation code it embeds.
+
+With the remappings pinned, every remaining difference falls inside the immutable slots:
+
+|                                | ForeignOmnibridge (Ethereum)    | HomeOmnibridge (Gnosis)   | TokenFactory (both chains) |
+| ------------------------------ | ------------------------------- | ------------------------- | -------------------------- |
+| runtime size                   | 24,233 bytes, equal             | 24,485 bytes, equal       | 3,387 bytes, equal         |
+| differing bytes                | 91                              | 14                        | 0                          |
+| all inside immutable slots     | yes                             | yes                       | no immutables              |
+| `SUFFIX` slot                  | `" from xDai"` @ 19795          | `" from Mainnet"` @ 19624 | -                          |
+| `SUFFIX_SIZE` slot             | `10` @ 19928                    | `13` @ 19757              | -                          |
+| `WETH_OMNIBRIDGE_ROUTER` slots | `0xa6439Ca0…` @ 6974 and 15026  | -                         | -                          |
+| `L1_UNWRAPPER` slots           | `0x3F615bA2…` @ 10694 and 15059 | -                         | -                          |
+| trailing metadata hash         | identical                       | identical                 | identical                  |
+
+Writing the values into the slots reproduces the on-chain bytecode exactly, on both chains. The matching metadata hash separately confirms that the contracts were built from these sources with the settings in `foundry.toml`: solc 0.7.5, optimizer enabled, 200 runs, `istanbul`.
